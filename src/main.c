@@ -47,11 +47,18 @@ __declspec(dllexport) extern const char* D3D12SDKPath = u8"./D3D12/";
 #endif
 
 typedef struct {
+	unsigned char *bytes;
+	int size;
+} code_file;
+
+typedef struct {
 	pchar *file;
 	hl_code *code;
 	hl_module *m;
 	vdynamic *ret;
 	int file_time;
+	bool reloading;
+	code_file last_reload; // the last file stays available through process shutdown
 } main_context;
 
 // 0 if the file cannot be read
@@ -67,64 +74,120 @@ static int pfiletime( pchar *file )	{
 #endif
 }
 
-static hl_code *load_code( const pchar *file, char **error_msg, bool print_errors ) {
-	hl_code *code;
+static code_file read_code_file( const pchar *file, bool print_errors ) {
+	code_file data = { 0 };
 	FILE *f = pfopen(file,"rb");
-	int pos, size;
-	char *fdata;
 	if( f == NULL ) {
 		if( print_errors ) pprintf("File not found '%s'\n",file);
-		return NULL;
+		return data;
 	}
 	fseek(f, 0, SEEK_END);
-	size = (int)ftell(f);
+	data.size = (int)ftell(f);
 	fseek(f, 0, SEEK_SET);
-	fdata = size < 0 ? NULL : (char*)malloc(size);
-	pos = 0;
-	while( fdata && pos < size ) {
-		int r = (int)fread(fdata + pos, 1, size-pos, f);
+	data.bytes = data.size < 0 ? NULL : (unsigned char*)malloc(data.size);
+	int pos = 0;
+	while( data.bytes && pos < data.size ) {
+		int r = (int)fread(data.bytes + pos, 1, data.size-pos, f);
 		if( r <= 0 ) break;
 		pos += r;
 	}
 	fclose(f);
-	if( fdata == NULL || pos < size ) {
-		free(fdata);
+	if( data.bytes == NULL || pos < data.size ) {
+		free(data.bytes);
+		data.bytes = NULL;
 		if( print_errors ) pprintf("Failed to read '%s'\n",file);
-		return NULL;
 	}
-	code = hl_code_read((unsigned char*)fdata, size, error_msg);
-	free(fdata);
+	return data;
+}
+
+static hl_code *load_code( const pchar *file, char **error_msg, bool print_errors ) {
+	code_file data = read_code_file(file,print_errors);
+	if( data.bytes == NULL )
+		return NULL;
+	hl_code *code = hl_code_read(data.bytes,data.size,error_msg);
+	free(data.bytes);
 	return code;
 }
 
 static main_context* main_ctx = NULL;
 
-static bool check_reload( vbyte *alt_file ) {
+static void remember_reload( main_context *m, code_file data ) {
+	free(m->last_reload.bytes);
+	m->last_reload = data;
+}
+
+static void finish_reload( main_context *m ) {
+	hl_global_lock(true);
+	m->reloading = false;
+	hl_global_lock(false);
+}
+
+static hl_reload_result reload_candidate( vbyte *alt_file, bool strict ) {
 	main_context* m = main_ctx;
 	pchar* file = alt_file ? (pchar*)alt_file : m->file;
-	int time = pfiletime(file);
-	bool changed;
-	if( time == m->file_time )
-		return false;
+	int time = strict ? m->file_time : pfiletime(file);
+	if( !strict && time == m->file_time )
+		return HL_RELOAD_UNCHANGED;
+	code_file data = read_code_file(file,false);
+	if( data.bytes == NULL )
+		return HL_RELOAD_ERROR;
+	if( strict && !m->m->reload_layout_changed && m->last_reload.bytes && data.size == m->last_reload.size &&
+		memcmp(data.bytes,m->last_reload.bytes,data.size) == 0 ) {
+		free(data.bytes);
+		return HL_RELOAD_UNCHANGED;
+	}
 	char *error_msg = NULL;
-	hl_code *code = load_code(file, &error_msg, false);
+	hl_code *code = hl_code_read(data.bytes,data.size,&error_msg);
+	if( !strict || code == NULL ) {
+		free(data.bytes);
+		data.bytes = NULL;
+	}
 	if( code == NULL )
-		return false;
-	// if the entry point of the patch throws, the patch is applied : the file should not be loaded again
+		return HL_RELOAD_ERROR;
+	// If the entry point throws, the patch is already applied and owns the code.
 	hl_trap_ctx trap;
 	vdynamic *exc;
 	hl_trap(trap, exc, on_exception);
-	changed = hl_module_patch(m->m, code);
+	hl_reload_result result = hl_module_patch(m->m, code, strict);
 	hl_endtrap(trap);
-	m->file_time = time;
+	if( !strict ) m->file_time = time;
 	hl_code_free(code);
-	// a refused patch keeps nothing of its code
-	if( !changed ) hl_free(&code->alloc);
-	return changed;
+	if( result == HL_RELOAD_APPLIED ) {
+		// Only strict reload retains the file. A legacy patch clears the last strict candidate.
+		remember_reload(m,data);
+	} else {
+		hl_free(&code->alloc);
+		free(data.bytes);
+	}
+	return result;
 on_exception:
-	m->file_time = time;
+	if( !strict ) m->file_time = time;
 	hl_code_free(code);
+	remember_reload(m,data);
+	finish_reload(m);
 	hl_rethrow(exc);
+}
+
+static hl_reload_result reload_file( vbyte *alt_file, bool strict ) {
+	main_context *m = main_ctx;
+	// The patcher shares its JIT and globals until the candidate entry point has returned.
+	hl_global_lock(true);
+	bool busy = m->reloading;
+	m->reloading = true;
+	hl_global_lock(false);
+	if( busy )
+		return HL_RELOAD_ERROR;
+	hl_reload_result result = reload_candidate(alt_file,strict);
+	finish_reload(m);
+	return result;
+}
+
+static bool check_reload( vbyte *alt_file ) {
+	return reload_file(alt_file,false) == HL_RELOAD_APPLIED;
+}
+
+static hl_reload_result check_reload_strict( vbyte *alt_file ) {
+	return reload_file(alt_file,true);
 }
 
 // the module of a plugin, initialized but not started. NULL if it could not be loaded : nothing of it is kept
@@ -310,7 +373,7 @@ int main(int argc, pchar *argv[]) {
 	bool hot_reload = false;
 	bool dump = false;
 	int profile_count = -1;
-	main_context ctx;
+	main_context ctx = { 0 };
 	bool isExc = false;
 	int first_boot_arg = -1;
 	argv++;
@@ -401,6 +464,7 @@ int main(int argc, pchar *argv[]) {
 	if( hot_reload ) {
 		ctx.file_time = pfiletime(ctx.file);
 		hl_setup.reload_check = check_reload;
+		hl_setup.reload_check_strict = check_reload_strict;
 	}
 	hl_setup.load_plugin = load_plugin;
 	hl_setup.load_plugin_id = load_plugin_id;

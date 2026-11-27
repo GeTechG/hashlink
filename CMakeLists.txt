@@ -434,22 +434,39 @@ if(BUILD_TESTING)
     set(RELOAD_v6 -D v4 -D v5 -D v6)
     set(RELOAD_some -D v4 -D v5 -D v6 -D some)
     set(RELOAD_v7 -D v4 -D v5 -D v6 -D v7 --macro "addGlobalMetadata('Type','@:build(Strings.failing())')")
+    set(RELOAD_STRICT_FLAGS -D strict_reload --macro "addGlobalMetadata('Type','@:build(Strings.reloadHook())')")
+    set(RELOAD_strict_base ${RELOAD_STRICT_FLAGS})
+    set(RELOAD_strict_layout ${RELOAD_STRICT_FLAGS} -D strict_body -D strict_layout)
+    set(RELOAD_strict_signature ${RELOAD_STRICT_FLAGS} -D strict_signature)
+    set(RELOAD_strict_nested ${RELOAD_STRICT_FLAGS} -D strict_nested)
+    set(RELOAD_strict_native ${RELOAD_STRICT_FLAGS} -D strict_native)
+    set(RELOAD_strict_string ${RELOAD_STRICT_FLAGS} -D strict_string)
+    set(RELOAD_strict_bytes ${RELOAD_STRICT_FLAGS} -D strict_string -D strict_bytes)
+    set(RELOAD_strict_body ${RELOAD_strict_bytes} -D strict_body)
+    set(RELOAD_strict_body_again ${RELOAD_strict_body} -D strict_body_again)
     set(RELOAD_PATCHES)
-    foreach(v v1 v2 bad v3 v4 many v5 v6 some v7)
+    set(RELOAD_STRICT_FIXTURES)
+    foreach(v v1 v2 bad v3 v4 many v5 v6 some v7
+              strict_base strict_layout strict_signature strict_nested strict_native
+              strict_string strict_bytes strict_body strict_body_again)
         add_custom_command(OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test/reload_${v}.hl
             COMMAND ${HAXE_COMPILER}
                 ${HAXE_HL_FLAGS}
                 ${RELOAD_${v}}
                 -hl ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test/reload_${v}.hl
                 -cp ${CMAKE_SOURCE_DIR}/other/tests -main Reload
+            DEPENDS ${CMAKE_SOURCE_DIR}/other/tests/Reload.hx
             VERBATIM
         )
-        if(NOT v STREQUAL v1)
+        if(v MATCHES "^strict_")
+            list(APPEND RELOAD_STRICT_FIXTURES ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test/reload_${v}.hl)
+        elseif(NOT v STREQUAL v1)
             list(APPEND RELOAD_PATCHES ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test/reload_${v}.hl)
         endif()
     endforeach()
     add_custom_target(reload.hl ALL
         DEPENDS ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test/reload_v1.hl ${RELOAD_PATCHES}
+            ${RELOAD_STRICT_FIXTURES}
     )
 
     #####################
@@ -754,6 +771,12 @@ if(BUILD_TESTING)
         set_tests_properties(reload.hl
             PROPERTIES
             PASS_REGULAR_EXPRESSION "refused=true value=181 roots=0.*before=181 reloaded=true value=182.*added=old3old4 reloaded=true added=new3new4.*many=false 0 added=new3new4.*\\[HotReload\\] 1 changes[\r\n]+string=true added=new5!true.*class=true added=new65true value=182.*some=true 3000 again=true 0[\r\n]+\\[HotReload\\] [0-9]+ changes[\r\n]+failing=init failed again=false added=new7new5!true"
+        )
+        add_test(NAME reload-strict.hl
+            COMMAND hl --hot-reload ${RELOAD_STRICT_FIXTURES}
+        )
+        add_test(NAME reload-strict-disabled.hl
+            COMMAND hl ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test/reload_strict_base.hl
         )
         if(TARGET plugin.hl)
             add_test(NAME plugin.hl

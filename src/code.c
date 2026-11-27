@@ -941,6 +941,8 @@ hl_code *hl_code_read( const unsigned char *data, int size, char **error_msg ) {
 		int size = hl_read_i32(r);
 		if( size < 0 || size > r->size - r->pos )
 			EXIT("Invalid bytes size");
+		c->bytes_size = size;
+		c->bytes_ordered = true;
 		c->bytes = hl_malloc(&c->alloc,size);
 		hl_read_bytes(r,c->bytes,size);
 		ALLOC(c->bytes_pos,int,c->nbytes);
@@ -948,6 +950,8 @@ hl_code *hl_code_read( const unsigned char *data, int size, char **error_msg ) {
 		for(i=0;i<c->nbytes;i++) {
 			c->bytes_pos[i] = UINDEX();
 			if( c->bytes_pos[i] > size ) ERROR("Invalid bytes position");
+			if( i > 0 && c->bytes_pos[i] < c->bytes_pos[i-1] )
+				c->bytes_ordered = false;
 		}
 		CHK_ERROR();
 	}
@@ -1220,6 +1224,13 @@ static int hash_fun_sign( hl_code_hash *h, hl_function *f ) {
 	return hash;
 }
 
+static int hash_bytes( int hash, const char *bytes, int size ) {
+	H32(size);
+	for(int i=0;i<size;i++)
+		H(bytes[i]);
+	return hash;
+}
+
 static int hash_fun( hl_code_hash *h, hl_function *f ) {
 	int hash = -1;
 	hl_code *c = h->code;
@@ -1241,9 +1252,27 @@ static int hash_fun( hl_code_hash *h, hl_function *f ) {
 			break;
 		case OString:
 			H32(o->p1);
-			HSTR(c->strings[o->p2]);
+			hash = hash_bytes(hash,c->strings[o->p2],c->strings_lens[o->p2]);
 			break;
-		//case OBytes:
+		case OBytes:
+			H32(o->p1);
+			if( c->version < 5 ) {
+				hash = hash_bytes(hash,c->strings[o->p2],c->strings_lens[o->p2]);
+			} else {
+				int start = c->bytes_pos[o->p2];
+				int end = c->bytes_size;
+				// Offsets delimit raw literals, including zero bytes.
+				for(i=c->bytes_ordered ? o->p2 + 1 : 0;i<c->nbytes;i++) {
+					int offset = c->bytes_pos[i];
+					if( offset <= start || offset >= end )
+						continue;
+					end = offset;
+					if( c->bytes_ordered )
+						break;
+				}
+				hash = hash_bytes(hash,end > start ? c->bytes + start : NULL,end - start);
+			}
+			break;
 		case OType:
 			H32(o->p1);
 			HTYPE(c->types + o->p2);
@@ -1433,7 +1462,7 @@ hl_code_hash *hl_code_hash_alloc( hl_code *c ) {
 				H32(c->ints[index]);
 				break;
 			case HBYTES:
-				HSTR(c->strings[index]);
+				hash = hash_bytes(hash,c->strings[index],c->strings_lens[index]);
 				break;
 			default:
 				break;

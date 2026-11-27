@@ -681,6 +681,7 @@ static void append_fields( char **p, char *end, hl_type *t ) {
 }
 
 #define DISABLED_LIB_PTR ((void*)(int_val)2)
+#define MISSING_LIB_PTR ((void*)(int_val)3)
 
 // the module keeps the handle, for hl_module_free to close it (it stays open if there is no memory to keep it)
 static void *open_library( hl_module *m, const char *file ) {
@@ -689,7 +690,7 @@ static void *open_library( hl_module *m, const char *file ) {
 	return h;
 }
 
-static void *resolve_library( hl_module *m, const char *lib, bool is_opt ) {
+static void *resolve_library( hl_module *m, const char *lib, bool is_opt, bool strict ) {
 	char tmp[256];
 	void *h;
 
@@ -718,6 +719,7 @@ static void *resolve_library( hl_module *m, const char *lib, bool is_opt ) {
 #		else
 		h = open_library(m,"libhl.dll");
 #		endif
+		if( h == NULL && strict ) return MISSING_LIB_PTR;
 		if( h == NULL && !is_opt ) hl_fatal1("Failed to load library %s","libhl.dll");
 		return h;
 #	else
@@ -732,6 +734,7 @@ static void *resolve_library( hl_module *m, const char *lib, bool is_opt ) {
 #	endif
 
 	h = snprintf(tmp,sizeof(tmp),"%s.hdll",lib) < (int)sizeof(tmp) ? open_library(m,tmp) : NULL;
+	if( h == NULL && strict ) return MISSING_LIB_PTR;
 	if( h == NULL && !is_opt )
 		hl_fatal1("Failed to load library %s",tmp);
 	return h;
@@ -898,13 +901,17 @@ static void modules_init_vtune() {
 }
 #endif
 
-static void hl_module_init_natives( hl_module *m ) {
+static bool hl_module_init_natives( hl_module *m, bool strict ) {
 	char tmp[256];
 	int i;
 	void *libHandler = NULL;
-	const char *curlib = NULL, *sign;
+	const char *curlib = NULL;
 	// a library is opened at most once per native
 	m->libs = (void**)malloc(sizeof(void*)*m->code->nnatives);
+	void **callbacks = strict ? (void**)malloc(sizeof(void*)*m->code->nnatives) : NULL;
+	int ncallbacks = 0;
+	if( strict && m->code->nnatives > 0 && (!m->libs || !callbacks) )
+		goto failed;
 	for(i=0;i<m->code->nnatives;i++) {
 		hl_native *n = m->code->natives + i;
 		const char *lib = n->lib;
@@ -914,35 +921,52 @@ static void hl_module_init_natives( hl_module *m ) {
 		if( is_opt ) lib++;
 		if( curlib != lib ) {
 			curlib = lib;
-			libHandler = resolve_library(m, lib, is_opt);
+			libHandler = resolve_library(m, lib, is_opt, strict);
 		}
 		if( libHandler == DISABLED_LIB_PTR ) {
 			m->functions_ptrs[n->findex] = disabled_primitive;
 			continue;
 		}
-		f = snprintf(tmp,sizeof(tmp),"hlp_%s",n->name) < (int)sizeof(tmp) ? dlsym(libHandler,tmp) : NULL;
+		f = libHandler != MISSING_LIB_PTR && snprintf(tmp,sizeof(tmp),"hlp_%s",n->name) < (int)sizeof(tmp)
+			? dlsym(libHandler,tmp) : NULL;
 		if( f == NULL ) {
 			if( is_opt ) {
 				m->functions_ptrs[n->findex] = hl_prim_not_loaded;
 				continue;
 			}
+			if( strict ) goto failed;
 			hl_fatal2("Failed to load function %s@%s",n->lib,n->name);
 		}
+		const char *sign = NULL;
 		m->functions_ptrs[n->findex] = ((void *(*)( const char **p ))f)(&sign);
 		p = tmp;
 		append_type(&p,end,n->t);
 		*p = 0;
 		if( sign ) {
 			int slen = (int)strlen(sign);
-			if( slen && sign[slen-1] == *HL_CALLB ) {
-				hl_jit_tag_callback(m->functions_ptrs[n->findex]);
+			bool callback = slen && sign[slen-1] == *HL_CALLB;
+			if( callback )
 				slen--;
-			}
 			// a signature that fills the buffer was cut
-			if( p == end || slen != (int)strlen(tmp) || memcmp(sign,tmp,slen) != 0 )
+			if( p == end || slen != (int)strlen(tmp) || memcmp(sign,tmp,slen) != 0 ) {
+				if( strict ) goto failed;
 				hl_fatal4("Invalid signature for function %s@%s : %s required but %s found in hdll",n->lib,n->name,tmp,sign);
+			}
+			if( callback ) {
+				if( strict )
+					callbacks[ncallbacks++] = m->functions_ptrs[n->findex];
+				else
+					hl_jit_tag_callback(m->functions_ptrs[n->findex]);
+			}
 		}
 	}
+	for(i=0;i<ncallbacks;i++)
+		hl_jit_tag_callback(callbacks[i]);
+	free(callbacks);
+	return true;
+failed:
+	free(callbacks);
+	return false;
 }
 
 static void hl_module_init_constant( hl_module *m, hl_constant *c ) {
@@ -1027,7 +1051,7 @@ int hl_module_init( hl_module *m, int flags ) {
 	}
 	// inits
 	if( hot_reload ) m->hash = hl_code_hash_alloc(m->code);
-	hl_module_init_natives(m);
+	hl_module_init_natives(m,false);
 	hl_module_init_indexes(m);
 #	ifdef WIN64_UNWIND_TABLES
 	m->unwind_table_size = m->code->nfunctions + 10; // extra space for jit internals
@@ -1169,20 +1193,237 @@ hl_type *hl_module_resolve_type( hl_module *m, hl_type *t, bool err ) {
 	return NULL;
 }
 
-// returns false if the patch is refused : nothing of it is kept and c can be freed
-// returns true if it is applied, c is then used by the module
-// throws if it is applied and the entry point that is called again throws : the caller has to keep c, as if true was returned
-h_bool hl_module_patch( hl_module *m1, hl_code *c ) {
+static const uchar *reload_type_name( hl_type *t ) {
+	switch( t->kind ) {
+	case HOBJ:
+	case HSTRUCT:
+		return t->obj->name;
+	case HENUM:
+		// Anonymous enums are used for compiler-generated closure contexts.
+		return t->tenum->name[0] ? t->tenum->name : NULL;
+	default:
+		return NULL;
+	}
+}
+
+typedef struct {
+	hl_type *live;
+	hl_type *candidate;
+} reload_type_pair;
+
+typedef struct {
+	reload_type_pair *pairs;
+	reload_type_pair *pending;
+	size_t count;
+	size_t capacity;
+	size_t pending_count;
+} reload_type_memo;
+
+static reload_type_pair *reload_pair_slot( reload_type_pair *pairs, size_t capacity, hl_type *a, hl_type *b ) {
+	size_t first = (size_t)(uintptr_t)a >> 3;
+	size_t second = (size_t)(uintptr_t)b >> 3;
+	size_t slot = (first ^ (second + (size_t)0x9E3779B9u + (first << 6) + (first >> 2))) & (capacity - 1);
+	while( pairs[slot].live && (pairs[slot].live != a || pairs[slot].candidate != b) )
+		slot = (slot + 1) & (capacity - 1);
+	return pairs + slot;
+}
+
+static bool reload_queue_type( hl_type *a, hl_type *b, reload_type_memo *memo ) {
+	if( a == b )
+		return true;
+	if( a == NULL || b == NULL || a->kind != b->kind )
+		return false;
+	if( memo->count == memo->capacity / 2 ) {
+		size_t capacity = memo->capacity ? memo->capacity * 2 : 64;
+		if( capacity < memo->capacity || capacity > (size_t)-1 / sizeof(reload_type_pair) )
+			return false;
+		reload_type_pair *pairs = (reload_type_pair*)calloc(capacity,sizeof(reload_type_pair));
+		if( !pairs )
+			return false;
+		reload_type_pair *pending = (reload_type_pair*)realloc(memo->pending,capacity / 2 * sizeof(reload_type_pair));
+		if( !pending ) {
+			free(pairs);
+			return false;
+		}
+		for(size_t i=0;i<memo->capacity;i++) {
+			reload_type_pair pair = memo->pairs[i];
+			if( pair.live )
+				*reload_pair_slot(pairs,capacity,pair.live,pair.candidate) = pair;
+		}
+		free(memo->pairs);
+		memo->pairs = pairs;
+		memo->pending = pending;
+		memo->capacity = capacity;
+	}
+	reload_type_pair *slot = reload_pair_slot(memo->pairs,memo->capacity,a,b);
+	// Record a pair when queued so shared and cyclic references are visited once.
+	if( !slot->live ) {
+		reload_type_pair pair = { a, b };
+		*slot = pair;
+		memo->pending[memo->pending_count++] = pair;
+		memo->count++;
+	}
+	return true;
+}
+
+static bool reload_same_enum( hl_type_enum *a, hl_type_enum *b, reload_type_memo *memo ) {
+	if( a->nconstructs != b->nconstructs )
+		return false;
+	for(int i=0;i<a->nconstructs;i++) {
+		hl_enum_construct *c1 = a->constructs + i, *c2 = b->constructs + i;
+		if( c1->nparams != c2->nparams || ucmp(c1->name,c2->name) != 0 )
+			return false;
+		for(int j=0;j<c1->nparams;j++)
+			if( !reload_queue_type(c1->params[j],c2->params[j],memo) )
+				return false;
+	}
+	return true;
+}
+
+static bool reload_check_type( hl_type *a, hl_type *b, reload_type_memo *memo ) {
+	switch( a->kind ) {
+	case HOBJ:
+	case HSTRUCT:
+		// Named types are compared separately in reload_same_layouts.
+		return ucmp(a->obj->name,b->obj->name) == 0;
+	case HENUM:
+		if( a->tenum->name[0] || b->tenum->name[0] )
+			return ucmp(a->tenum->name,b->tenum->name) == 0;
+		return reload_same_enum(a->tenum,b->tenum,memo);
+	case HABSTRACT:
+		return ucmp(a->abs_name,b->abs_name) == 0;
+	case HREF:
+	case HNULL:
+	case HPACKED:
+		return reload_queue_type(a->tparam,b->tparam,memo);
+	case HFUN:
+	case HMETHOD:
+		if( a->fun->nargs != b->fun->nargs )
+			return false;
+		for(int i=0;i<a->fun->nargs;i++)
+			if( !reload_queue_type(a->fun->args[i],b->fun->args[i],memo) )
+				return false;
+		return reload_queue_type(a->fun->ret,b->fun->ret,memo);
+	case HVIRTUAL:
+		if( a->virt->nfields != b->virt->nfields )
+			return false;
+		for(int i=0;i<a->virt->nfields;i++) {
+			hl_obj_field *f1 = a->virt->fields + i, *f2 = b->virt->fields + i;
+			if( ucmp(f1->name,f2->name) != 0 || !reload_queue_type(f1->t,f2->t,memo) )
+				return false;
+		}
+		return true;
+	default:
+		return true;
+	}
+}
+
+static bool reload_check_types( reload_type_memo *memo ) {
+	while( memo->pending_count > 0 ) {
+		reload_type_pair pair = memo->pending[--memo->pending_count];
+		if( !reload_check_type(pair.live,pair.candidate,memo) )
+			return false;
+	}
+	return true;
+}
+
+static hl_type *reload_function_type( hl_code_hash *hash, int findex ) {
+	hl_code *c = hash->code;
+	int index = hash->functions_indexes[findex];
+	return index < c->nfunctions ? c->functions[index].type : c->natives[index - c->nfunctions].t;
+}
+
+static bool reload_same_layout( hl_code_hash *live, hl_type *a, hl_code_hash *candidate, hl_type *b, reload_type_memo *memo ) {
+	// Layouts must also pass the patcher's hash-based type aliasing check.
+	if( hl_code_hash_type(live,a) != hl_code_hash_type(candidate,b) )
+		return false;
+	if( a->kind == HENUM )
+		return reload_same_enum(a->tenum,b->tenum,memo);
+	hl_type_obj *o1 = a->obj, *o2 = b->obj;
+	if( !reload_queue_type(o1->super,o2->super,memo) )
+		return false;
+	if( o1->nfields != o2->nfields || o1->nproto != o2->nproto || o1->nbindings != o2->nbindings )
+		return false;
+	for(int i=0;i<o1->nfields;i++) {
+		hl_obj_field *f1 = o1->fields + i, *f2 = o2->fields + i;
+		if( ucmp(f1->name,f2->name) != 0 || !reload_queue_type(f1->t,f2->t,memo) )
+			return false;
+	}
+	for(int i=0;i<o1->nproto;i++) {
+		hl_obj_proto *p1 = o1->proto + i, *p2 = o2->proto + i;
+		if( p1->pindex != p2->pindex || ucmp(p1->name,p2->name) != 0 ||
+			!reload_queue_type(reload_function_type(live,p1->findex),reload_function_type(candidate,p2->findex),memo) )
+			return false;
+	}
+	for(int i=0;i<o1->nbindings;i++) {
+		int *b1 = o1->bindings + i*2, *b2 = o2->bindings + i*2;
+		if( b1[0] != b2[0] ||
+			!reload_queue_type(reload_function_type(live,b1[1]),reload_function_type(candidate,b2[1]),memo) )
+			return false;
+	}
+	return true;
+}
+
+static bool reload_same_layouts( hl_code_hash *live, hl_code_hash *candidate ) {
+	hl_code *c1 = live->code, *c2 = candidate->code;
+	reload_type_memo memo = { 0 };
+	bool *matched = (bool*)calloc(c1->ntypes,sizeof(bool));
+	if( !matched )
+		return false;
+	bool same = false;
+	int named = 0;
+	for(int i=0;i<c1->ntypes;i++)
+		if( reload_type_name(c1->types + i) )
+			named++;
+	for(int i=0;i<c2->ntypes;i++) {
+		hl_type *t2 = c2->types + i;
+		const uchar *name = reload_type_name(t2);
+		if( !name )
+			continue;
+		int j;
+		for(j=0;j<c1->ntypes;j++) {
+			hl_type *t1 = c1->types + j;
+			if( t1->kind != t2->kind )
+				continue;
+			const uchar *live_name = reload_type_name(t1);
+			if( live_name && ucmp(live_name,name) == 0 )
+				break;
+		}
+		if( j == c1->ntypes || matched[j] || !reload_same_layout(live,c1->types + j,candidate,t2,&memo) )
+			goto done;
+		matched[j] = true;
+		named--;
+	}
+	same = named == 0 && reload_check_types(&memo);
+done:
+	free(matched);
+	free(memo.pairs);
+	free(memo.pending);
+	return same;
+}
+
+// The module keeps c only after applying the patch, including when the entry point throws.
+hl_reload_result hl_module_patch( hl_module *m1, hl_code *c, bool strict ) {
+	if( strict && (m1->reload_layout_changed || m1->reload_added_functions) )
+		return HL_RELOAD_RESTART_REQUIRED;
+	hl_code_hash *hash = hl_code_hash_alloc(c);
+	bool same_layouts = !m1->reload_layout_changed && reload_same_layouts(m1->hash,hash);
+	if( strict && !same_layouts ) {
+		hl_code_hash_free(hash);
+		return HL_RELOAD_RESTART_REQUIRED;
+	}
 	int i,i1,i2;
 	bool has_changes = false;
+	bool added_functions = false;
 	int changes_count = 0;
+	hl_reload_result result = HL_RELOAD_RESTART_REQUIRED;
 	jit_ctx *ctx = m1->jit_ctx;
 	// restored if the patch is refused
 	int *old_hashes = (int*)malloc(sizeof(int) * m1->code->nfunctions);
 	memcpy(old_hashes, m1->hash->functions_hashes, sizeof(int) * m1->code->nfunctions);
 
 	hl_module *m2 = hl_module_alloc(c);
-	m2->hash = hl_code_hash_alloc(c);
+	m2->hash = hash;
 	hl_code_hash_remap_globals(m2->hash,m1->hash);
 
 	// share global data : the new globals are stored after the ones of m1 and of the previous patches,
@@ -1202,7 +1443,12 @@ h_bool hl_module_patch( hl_module *m1, hl_code *c ) {
 		fflush(stdout);
 		free(old_hashes);
 		hl_module_free(m2);
-		return false;
+		return HL_RELOAD_RESTART_REQUIRED;
+	}
+	if( strict && !hl_module_init_natives(m2,true) ) {
+		free(old_hashes);
+		hl_module_free(m2);
+		return HL_RELOAD_ERROR;
 	}
 	m2->globals_data = m1->globals_data;
 	m2->globals_indexes = m1->globals_indexes;
@@ -1218,7 +1464,7 @@ h_bool hl_module_patch( hl_module *m1, hl_code *c ) {
 	memset(m2->globals_data+m1->globals_size,0,gsize - m1->globals_size);
 	m2->globals_size = gsize;
 
-	hl_module_init_natives(m2);
+	if( !strict ) hl_module_init_natives(m2,false);
 	hl_module_init_indexes(m2);
 	m2->debug = m1->debug;
 #	ifdef WIN64_UNWIND_TABLES
@@ -1292,12 +1538,13 @@ h_bool hl_module_patch( hl_module *m1, hl_code *c ) {
 #			endif
 			changes_count++;
 			has_changes = true;
-			// should be added to m1 functions for later reload?
+			added_functions = true;
 		}
 	}
 	if( !has_changes ) {
 		printf("[HotReload] No changes found\n");
 		fflush(stdout);
+		result = HL_RELOAD_UNCHANGED;
 		goto failed;
 	}
 
@@ -1393,6 +1640,8 @@ h_bool hl_module_patch( hl_module *m1, hl_code *c ) {
 		fflush(stdout);
 	}
 	hl_module_add(m2);
+	m1->reload_layout_changed = !same_layouts;
+	m1->reload_added_functions |= added_functions;
 
 	// the globals that were added now belong to m1 : the next patch finds them by signature and adds its own after them
 	free(m1->hash->globals_signs);
@@ -1429,7 +1678,7 @@ h_bool hl_module_patch( hl_module *m1, hl_code *c ) {
 	free(old_hashes);
 	// the patch is applied whatever the entry point did : its exception is thrown again, for the caller to report
 	if( isExc ) hl_rethrow(exc);
-	return true;
+	return HL_RELOAD_APPLIED;
 
 failed:
 	hl_jit_free(ctx,true);
@@ -1443,7 +1692,7 @@ failed:
 	m2->globals_data = NULL;
 	m2->globals_indexes = NULL;
 	hl_module_free(m2);
-	return false;
+	return result;
 }
 
 void hl_module_free( hl_module *m ) {

@@ -80,6 +80,7 @@ typedef struct {
 	int nfloats;
 	int nstrings;
 	int nbytes;
+	int bytes_size;
 	int ntypes;
 	int nglobals;
 	int nnatives;
@@ -88,6 +89,7 @@ typedef struct {
 	int entrypoint;
 	int ndebugfiles;
 	bool hasdebug;
+	bool bytes_ordered;
 	int*		ints;
 	double*		floats;
 	char**		strings;
@@ -148,6 +150,8 @@ typedef struct {
 	hl_debug_infos *jit_debug;
 	jit_ctx *jit_ctx;
 	bool debug;
+	bool reload_layout_changed; // a legacy patch changed layouts relative to the startup module
+	bool reload_added_functions; // a patch added functions outside the startup function table
 	hl_module_context ctx;
 	void **libs; // the libraries opened for the natives, closed by hl_module_free
 	int nlibs;
@@ -180,7 +184,7 @@ void hl_jit_tag_callback( void *native );
 
 hl_module *hl_module_alloc( hl_code *code );
 int hl_module_init( hl_module *m, int flags );
-h_bool hl_module_patch( hl_module *m, hl_code *code );
+hl_reload_result hl_module_patch( hl_module *m, hl_code *code, bool strict );
 void hl_module_free( hl_module *m );
 // unlink from cur_modules then free. Unchecked precondition: no live object typed by the module,
 // no closure into its code and no frame of it on any thread stack (see hl_setup.unload_plugin in hl.h).

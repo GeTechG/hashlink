@@ -738,6 +738,10 @@ HL_PRIM bool hl_sys_check_reload( vbyte *debug_alt_file ) {
 	return hl_setup.reload_check != NULL && hl_setup.reload_check(debug_alt_file);
 }
 
+HL_PRIM int hl_sys_check_reload_strict( vbyte *debug_alt_file ) {
+	return hl_setup.reload_check_strict == NULL ? HL_RELOAD_ERROR : hl_setup.reload_check_strict(debug_alt_file);
+}
+
 HL_PRIM bool hl_sys_has_debugger() {
 	return hl_setup.is_debugger_attached;
 }
@@ -784,6 +788,7 @@ DEFINE_PRIM(_I32, sys_get_char, _BOOL);
 DEFINE_PRIM(_ARR, sys_args, _NO_ARG);
 DEFINE_PRIM(_I32, sys_getpid, _NO_ARG);
 DEFINE_PRIM(_BOOL, sys_check_reload, _BYTES);
+DEFINE_PRIM(_I32, sys_check_reload_strict, _BYTES);
 DEFINE_PRIM(_VOID, sys_profile_event, _I32 _BYTES _I32);
 DEFINE_PRIM(_VOID, sys_vtune_init, _NO_ARG);
 DEFINE_PRIM(_I32, sys_set_flags, _I32);
