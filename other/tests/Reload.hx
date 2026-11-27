@@ -283,6 +283,14 @@ class Reload {
 		return result;
 	}
 
+	static function captureInts( a : Int, b : Int ) : Void -> Int {
+		return () -> a + b;
+	}
+
+	static function captureMixed( a : Int, b : Float ) : Void -> Float {
+		return () -> a + b;
+	}
+
 	static function main() {
 		var args = Sys.args();
 		if( args.length == 0 ) {
@@ -290,9 +298,12 @@ class Reload {
 			return;
 		}
 		var live : StrictParent = new StrictCounter();
+		var ints = captureInts(4,5);
+		var mixed = captureMixed(6,0.5);
 		var saved = strictState;
 		var r0 = roots();
 		if( live.get(0) != 10 || checkReloadStrict() != 0 ) throw "Running program should be unchanged";
+		if( ints() != 9 || mixed() != 6.5 ) throw "Unchanged reload should preserve both live closures";
 		if( strictReload(Sys.programPath() + ".missing") != -2 ) throw "Missing candidate should report an error";
 		if( strictReload(args[0]) != -1 ) throw "Swapped fields should require a restart";
 		if( strictReload(args[1]) != -1 ) throw "Changed virtual signature should require a restart";
@@ -321,6 +332,7 @@ class Reload {
 		onReloadEntry = null;
 		if( nested == 0 ) throw "The reload entry hook did not run";
 		if( live.get(0) != 11 || new StrictCounter().get(0) != 11 ) throw "Live and fresh objects should use the new body";
+		if( ints() != 9 || mixed() != 6.5 ) throw "Compatible body patch should preserve both live closures";
 		if( strictReload(args[6]) != 0 ) throw "A candidate with a new local function should now be unchanged";
 		if( strictReload(args[7]) != -1 || live.get(0) != 11 )
 			throw "A changed local function outside the startup table should require a restart";

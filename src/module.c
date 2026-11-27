@@ -1199,8 +1199,8 @@ static const uchar *reload_type_name( hl_type *t ) {
 	case HSTRUCT:
 		return t->obj->name;
 	case HENUM:
-		// Anonymous enums are used for compiler-generated closure contexts.
-		return t->tenum->name[0] ? t->tenum->name : NULL;
+		// Closure tuples have no type global, even if their name index decodes to a string.
+		return t->tenum->global_value && t->tenum->name[0] ? t->tenum->name : NULL;
 	default:
 		return NULL;
 	}
@@ -1286,10 +1286,12 @@ static bool reload_check_type( hl_type *a, hl_type *b, reload_type_memo *memo ) 
 	case HSTRUCT:
 		// Named types are compared separately in reload_same_layouts.
 		return ucmp(a->obj->name,b->obj->name) == 0;
-	case HENUM:
-		if( a->tenum->name[0] || b->tenum->name[0] )
-			return ucmp(a->tenum->name,b->tenum->name) == 0;
+	case HENUM: {
+		const uchar *name_a = reload_type_name(a), *name_b = reload_type_name(b);
+		if( name_a || name_b )
+			return name_a && name_b && ucmp(name_a,name_b) == 0;
 		return reload_same_enum(a->tenum,b->tenum,memo);
+	}
 	case HABSTRACT:
 		return ucmp(a->abs_name,b->abs_name) == 0;
 	case HREF:
