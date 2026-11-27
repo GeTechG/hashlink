@@ -20,6 +20,12 @@ class Strings {
 	public static macro function many( n : Int ) {
 		return haxe.macro.Context.parse("[" + [for( i in 0...n ) '"s$i"'].join(",") + "]", haxe.macro.Context.currentPos());
 	}
+
+	public static macro function reloadBytes() {
+		var hex = haxe.macro.Context.defined("strict_bytes") ? "410043" : "410042";
+		haxe.macro.Context.addResource("reload-bytes",haxe.io.Bytes.ofHex(hex));
+		return macro null;
+	}
 	#if macro
 	// --macro addGlobalMetadata('Type','@:build(Strings.failing())') : the entry point calls Type.initEnum
 	public static function failing() {
@@ -36,7 +42,15 @@ class Strings {
 
 #if !macro
 #if strict_reload
-class StrictCounter {
+typedef StrictArgument = #if strict_signature Float #else Int #end;
+typedef StrictNestedResult = #if strict_nested Float #else Int #end;
+
+class StrictParent {
+	public function new() {}
+	public function get( offset : StrictArgument ) : Int return Std.int(offset);
+}
+
+class StrictCounter extends StrictParent {
 	#if strict_layout
 	var right : Int;
 	var left : Int;
@@ -44,14 +58,24 @@ class StrictCounter {
 	var left : Int;
 	var right : Int;
 	#end
+	@:keep var nested : Void -> (Void -> (Void -> StrictNestedResult));
 
 	public function new() {
+		super();
 		left = 10;
 		right = 20;
 	}
 
-	public function get() : Int {
-		return left #if strict_body + 1 #end;
+	@:noInline static function call( f : Int -> Int, value : Int ) : Int {
+		return f(value);
+	}
+
+	override public function get( offset : StrictArgument ) : Int {
+		var value = call(n -> n,left);
+		#if strict_body
+		value = call(n -> n + (#if strict_body_again 2 #else 1 #end),value);
+		#end
+		return value + Std.int(offset);
 	}
 }
 #end
@@ -183,9 +207,6 @@ class Reload {
 		return n;
 	}
 
-	#if strict_reload
-	static var strictState = new Counter(77);
-
 	@:hlNative("std","sys_check_reload_strict") static function checkReloadStrict( ?alt : hl.Bytes ) : Int {
 		return -2;
 	}
@@ -194,8 +215,26 @@ class Reload {
 		return checkReloadStrict(Sys.systemName() == "Windows" ? @:privateAccess file.bytes : @:privateAccess file.toUtf8());
 	}
 
+	#if strict_reload
+	static var strictState = new Counter(77);
+
+	#if strict_native
+	@:hlNative("std","reload_test_missing_primitive") static function missingNative() : Int {
+		return 0;
+	}
+	#end
+
 	static function companion() : Int {
-		return #if strict_layout 2 #else 1 #end;
+		return #if strict_layout 2 #elseif strict_native missingNative() #else 1 #end;
+	}
+
+	static function literalByte() : Int {
+		Strings.reloadBytes();
+		var resources = @:privateAccess haxe.Resource.content;
+		resources = untyped $resources();
+		if( @:privateAccess String.fromUCS2(resources[0].name) != "reload-bytes" )
+			throw "Missing byte literal fixture";
+		return @:privateAccess resources[0].data.getUI8(2);
 	}
 
 	static function main() {
@@ -204,19 +243,30 @@ class Reload {
 			if( checkReloadStrict() != -2 ) throw "Reload is disabled";
 			return;
 		}
-		var live = new StrictCounter();
+		var live : StrictParent = new StrictCounter();
 		var saved = strictState;
 		var r0 = roots();
-		if( live.get() != 10 || checkReloadStrict() != 0 ) throw "Running program should be unchanged";
+		if( live.get(0) != 10 || checkReloadStrict() != 0 ) throw "Running program should be unchanged";
 		if( strictReload(Sys.programPath() + ".missing") != -2 ) throw "Missing candidate should report an error";
 		if( strictReload(args[0]) != -1 ) throw "Swapped fields should require a restart";
-		if( live.get() != 10 || new StrictCounter().get() != 10 || companion() != 1 )
+		if( strictReload(args[1]) != -1 ) throw "Changed virtual signature should require a restart";
+		if( strictReload(args[2]) != -1 ) throw "Changed nested field type should require a restart";
+		if( strictReload(args[3]) != -2 ) throw "Missing native should report an error";
+		if( live.get(0) != 10 || new StrictCounter().get(0) != 10 || companion() != 1 )
 			throw "A refused patch changed live methods";
 		if( roots() != r0 || strictState != saved || strictState.get() != 77 )
 			throw "A refused patch changed live globals";
-		if( strictReload(args[1]) != 1 ) throw "Compatible body patch should apply";
-		if( live.get() != 11 || new StrictCounter().get() != 11 ) throw "Live and fresh objects should use the new body";
-		if( strictReload(args[1]) != 0 ) throw "An applied candidate should now be unchanged";
+		var original = literalByte();
+		var applied = strictReload(args[4]);
+		var patched = literalByte();
+		if( original != 0x42 || applied != 1 || patched != 0x43 )
+			throw 'Byte literal patch did not apply ($original, $applied, $patched)';
+		if( strictReload(args[4]) != 0 ) throw "Applied literal should now be unchanged";
+		if( strictReload(args[5]) != 1 ) throw "Compatible body patch should apply";
+		if( live.get(0) != 11 || new StrictCounter().get(0) != 11 ) throw "Live and fresh objects should use the new body";
+		if( strictReload(args[5]) != 0 ) throw "A candidate with a new local function should now be unchanged";
+		if( strictReload(args[6]) != -1 || live.get(0) != 11 )
+			throw "A changed local function outside the startup table should require a restart";
 	}
 	#else
 	static function main() {
@@ -235,8 +285,11 @@ class Reload {
 			Sys.println("many=" + reload(args[4]) + " " + many() + " added=" + added3() + added4());
 		if( args.length > 5 )
 			Sys.println("string=" + reload(args[5]) + " added=" + added5(float));
-		if( args.length > 6 )
+		if( args.length > 6 ) {
 			Sys.println("class=" + reload(args[6]) + " added=" + added6() + " value=" + value());
+			if( strictReload(args[6]) != -1 || strictReload(Sys.programPath()) != -1 )
+				throw "A legacy layout change should require a restart in strict mode";
+		}
 		if( args.length > 7 )
 			Sys.println("some=" + reload(args[7]) + " " + many() + " again=" + reload(args[6]) + " " + many());
 		if( args.length > 8 ) {

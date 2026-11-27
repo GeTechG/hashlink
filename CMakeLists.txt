@@ -436,10 +436,16 @@ if(BUILD_TESTING)
     set(RELOAD_v7 -D v4 -D v5 -D v6 -D v7 --macro "addGlobalMetadata('Type','@:build(Strings.failing())')")
     set(RELOAD_strict_base -D strict_reload)
     set(RELOAD_strict_layout -D strict_reload -D strict_body -D strict_layout)
-    set(RELOAD_strict_body -D strict_reload -D strict_body)
+    set(RELOAD_strict_signature -D strict_reload -D strict_signature)
+    set(RELOAD_strict_nested -D strict_reload -D strict_nested)
+    set(RELOAD_strict_native -D strict_reload -D strict_native)
+    set(RELOAD_strict_bytes -D strict_reload -D strict_bytes)
+    set(RELOAD_strict_body -D strict_reload -D strict_bytes -D strict_body)
+    set(RELOAD_strict_body_again -D strict_reload -D strict_bytes -D strict_body -D strict_body_again)
     set(RELOAD_PATCHES)
     set(RELOAD_STRICT_FIXTURES)
-    foreach(v v1 v2 bad v3 v4 many v5 v6 some v7 strict_base strict_layout strict_body)
+    foreach(v v1 v2 bad v3 v4 many v5 v6 some v7
+              strict_base strict_layout strict_signature strict_nested strict_native strict_bytes strict_body strict_body_again)
         add_custom_command(OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test/reload_${v}.hl
             COMMAND ${HAXE_COMPILER}
                 ${HAXE_HL_FLAGS}

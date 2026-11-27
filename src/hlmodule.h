@@ -80,6 +80,7 @@ typedef struct {
 	int nfloats;
 	int nstrings;
 	int nbytes;
+	int bytes_size;
 	int ntypes;
 	int nglobals;
 	int nnatives;
@@ -88,6 +89,7 @@ typedef struct {
 	int entrypoint;
 	int ndebugfiles;
 	bool hasdebug;
+	bool bytes_ordered;
 	int*		ints;
 	double*		floats;
 	char**		strings;
@@ -148,6 +150,8 @@ typedef struct {
 	hl_debug_infos *jit_debug;
 	jit_ctx *jit_ctx;
 	bool debug;
+	bool reload_layout_changed; // a legacy patch changed layouts relative to the startup module
+	bool reload_added_functions; // a patch added functions outside the startup function table
 	hl_module_context ctx;
 	void **libs; // the libraries opened for the natives, closed by hl_module_free
 	int nlibs;
