@@ -254,6 +254,11 @@ class Reload {
 		return @:privateAccess resources[0].data.getUI8(2);
 	}
 
+	static function literalString() : Int {
+		var text = #if strict_string "A\x00C" #else "A\x00B" #end;
+		return text.charCodeAt(2);
+	}
+
 	static function main() {
 		var args = Sys.args();
 		if( args.length == 0 ) {
@@ -273,23 +278,26 @@ class Reload {
 			throw "A refused patch changed live methods";
 		if( roots() != r0 || strictState != saved || strictState.get() != 77 )
 			throw "A refused patch changed live globals";
+		if( literalString() != 0x42 || strictReload(args[4]) != 1 || literalString() != 0x43 )
+			throw "A change after a NUL should patch the string literal";
+		if( strictReload(args[4]) != 0 ) throw "Applied string should now be unchanged";
 		var original = literalByte();
-		var applied = strictReload(args[4]);
+		var applied = strictReload(args[5]);
 		var patched = literalByte();
 		if( original != 0x42 || applied != 1 || patched != 0x43 )
 			throw 'Byte literal patch did not apply ($original, $applied, $patched)';
-		if( strictReload(args[4]) != 0 ) throw "Applied literal should now be unchanged";
+		if( strictReload(args[5]) != 0 ) throw "Applied byte literal should now be unchanged";
 		var nested = 0;
 		onReloadEntry = () -> {
 			nested++;
-			if( strictReload(args[4]) != -2 ) throw "Reload from the patch entry point should be refused";
+			if( strictReload(args[5]) != -2 ) throw "Reload from the patch entry point should be refused";
 		};
-		if( strictReload(args[5]) != 1 ) throw "Compatible body patch should apply";
+		if( strictReload(args[6]) != 1 ) throw "Compatible body patch should apply";
 		onReloadEntry = null;
 		if( nested == 0 ) throw "The reload entry hook did not run";
 		if( live.get(0) != 11 || new StrictCounter().get(0) != 11 ) throw "Live and fresh objects should use the new body";
-		if( strictReload(args[5]) != 0 ) throw "A candidate with a new local function should now be unchanged";
-		if( strictReload(args[6]) != -1 || live.get(0) != 11 )
+		if( strictReload(args[6]) != 0 ) throw "A candidate with a new local function should now be unchanged";
+		if( strictReload(args[7]) != -1 || live.get(0) != 11 )
 			throw "A changed local function outside the startup table should require a restart";
 	}
 	#else

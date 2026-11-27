@@ -440,13 +440,15 @@ if(BUILD_TESTING)
     set(RELOAD_strict_signature ${RELOAD_STRICT_FLAGS} -D strict_signature)
     set(RELOAD_strict_nested ${RELOAD_STRICT_FLAGS} -D strict_nested)
     set(RELOAD_strict_native ${RELOAD_STRICT_FLAGS} -D strict_native)
-    set(RELOAD_strict_bytes ${RELOAD_STRICT_FLAGS} -D strict_bytes)
-    set(RELOAD_strict_body ${RELOAD_STRICT_FLAGS} -D strict_bytes -D strict_body)
-    set(RELOAD_strict_body_again ${RELOAD_STRICT_FLAGS} -D strict_bytes -D strict_body -D strict_body_again)
+    set(RELOAD_strict_string ${RELOAD_STRICT_FLAGS} -D strict_string)
+    set(RELOAD_strict_bytes ${RELOAD_STRICT_FLAGS} -D strict_string -D strict_bytes)
+    set(RELOAD_strict_body ${RELOAD_strict_bytes} -D strict_body)
+    set(RELOAD_strict_body_again ${RELOAD_strict_body} -D strict_body_again)
     set(RELOAD_PATCHES)
     set(RELOAD_STRICT_FIXTURES)
     foreach(v v1 v2 bad v3 v4 many v5 v6 some v7
-              strict_base strict_layout strict_signature strict_nested strict_native strict_bytes strict_body strict_body_again)
+              strict_base strict_layout strict_signature strict_nested strict_native
+              strict_string strict_bytes strict_body strict_body_again)
         add_custom_command(OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/test/reload_${v}.hl
             COMMAND ${HAXE_COMPILER}
                 ${HAXE_HL_FLAGS}

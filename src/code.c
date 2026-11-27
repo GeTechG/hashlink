@@ -1224,6 +1224,13 @@ static int hash_fun_sign( hl_code_hash *h, hl_function *f ) {
 	return hash;
 }
 
+static int hash_bytes( int hash, const char *bytes, int size ) {
+	H32(size);
+	for(int i=0;i<size;i++)
+		H(bytes[i]);
+	return hash;
+}
+
 static int hash_fun( hl_code_hash *h, hl_function *f ) {
 	int hash = -1;
 	hl_code *c = h->code;
@@ -1245,15 +1252,12 @@ static int hash_fun( hl_code_hash *h, hl_function *f ) {
 			break;
 		case OString:
 			H32(o->p1);
-			HSTR(c->strings[o->p2]);
+			hash = hash_bytes(hash,c->strings[o->p2],c->strings_lens[o->p2]);
 			break;
 		case OBytes:
 			H32(o->p1);
 			if( c->version < 5 ) {
-				int size = c->strings_lens[o->p2];
-				H32(size);
-				for(i=0;i<size;i++)
-					H(c->strings[o->p2][i]);
+				hash = hash_bytes(hash,c->strings[o->p2],c->strings_lens[o->p2]);
 			} else {
 				int start = c->bytes_pos[o->p2];
 				int end = c->bytes_size;
@@ -1266,10 +1270,7 @@ static int hash_fun( hl_code_hash *h, hl_function *f ) {
 					if( c->bytes_ordered )
 						break;
 				}
-				int size = end - start;
-				H32(size);
-				for(i=start;i<end;i++)
-					H(c->bytes[i]);
+				hash = hash_bytes(hash,end > start ? c->bytes + start : NULL,end - start);
 			}
 			break;
 		case OType:
@@ -1461,7 +1462,7 @@ hl_code_hash *hl_code_hash_alloc( hl_code *c ) {
 				H32(c->ints[index]);
 				break;
 			case HBYTES:
-				HSTR(c->strings[index]);
+				hash = hash_bytes(hash,c->strings[index],c->strings_lens[index]);
 				break;
 			default:
 				break;
