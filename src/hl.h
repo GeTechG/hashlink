@@ -615,6 +615,13 @@ typedef char pchar;
 
 #include <setjmp.h>
 
+typedef enum {
+	HL_RELOAD_ERROR = -2,
+	HL_RELOAD_RESTART_REQUIRED = -1,
+	HL_RELOAD_UNCHANGED = 0,
+	HL_RELOAD_APPLIED = 1,
+} hl_reload_result;
+
 typedef struct {
 	pchar* file_path;
 	pchar** sys_args;
@@ -660,6 +667,8 @@ typedef struct {
 	int closure_stack_capture;
 	bool is_debugger_enabled;
 	bool is_debugger_attached;
+	// Explicit reload of alt_file (or the running program path if NULL), without timestamp polling.
+	hl_reload_result (*reload_check_strict)(vbyte* alt_file);
 } hl_setup_t;
 
 HL_API hl_setup_t hl_setup;

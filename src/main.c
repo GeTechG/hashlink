@@ -99,32 +99,39 @@ static hl_code *load_code( const pchar *file, char **error_msg, bool print_error
 
 static main_context* main_ctx = NULL;
 
-static bool check_reload( vbyte *alt_file ) {
+static hl_reload_result reload_file( vbyte *alt_file, bool strict ) {
 	main_context* m = main_ctx;
 	pchar* file = alt_file ? (pchar*)alt_file : m->file;
-	int time = pfiletime(file);
-	bool changed;
-	if( time == m->file_time )
-		return false;
+	int time = strict ? m->file_time : pfiletime(file);
+	if( !strict && time == m->file_time )
+		return HL_RELOAD_UNCHANGED;
 	char *error_msg = NULL;
 	hl_code *code = load_code(file, &error_msg, false);
 	if( code == NULL )
-		return false;
-	// if the entry point of the patch throws, the patch is applied : the file should not be loaded again
+		return HL_RELOAD_ERROR;
+	// If the entry point throws, the patch is already applied and owns the code.
 	hl_trap_ctx trap;
 	vdynamic *exc;
 	hl_trap(trap, exc, on_exception);
-	changed = hl_module_patch(m->m, code);
+	hl_reload_result result = hl_module_patch(m->m, code, strict);
 	hl_endtrap(trap);
-	m->file_time = time;
+	if( !strict ) m->file_time = time;
 	hl_code_free(code);
 	// a refused patch keeps nothing of its code
-	if( !changed ) hl_free(&code->alloc);
-	return changed;
+	if( result != HL_RELOAD_APPLIED ) hl_free(&code->alloc);
+	return result;
 on_exception:
-	m->file_time = time;
+	if( !strict ) m->file_time = time;
 	hl_code_free(code);
 	hl_rethrow(exc);
+}
+
+static bool check_reload( vbyte *alt_file ) {
+	return reload_file(alt_file,false) == HL_RELOAD_APPLIED;
+}
+
+static hl_reload_result check_reload_strict( vbyte *alt_file ) {
+	return reload_file(alt_file,true);
 }
 
 // the module of a plugin, initialized but not started. NULL if it could not be loaded : nothing of it is kept
@@ -401,6 +408,7 @@ int main(int argc, pchar *argv[]) {
 	if( hot_reload ) {
 		ctx.file_time = pfiletime(ctx.file);
 		hl_setup.reload_check = check_reload;
+		hl_setup.reload_check_strict = check_reload_strict;
 	}
 	hl_setup.load_plugin = load_plugin;
 	hl_setup.load_plugin_id = load_plugin_id;

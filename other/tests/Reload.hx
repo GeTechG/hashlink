@@ -35,6 +35,27 @@ class Strings {
 }
 
 #if !macro
+#if strict_reload
+class StrictCounter {
+	#if strict_layout
+	var right : Int;
+	var left : Int;
+	#else
+	var left : Int;
+	var right : Int;
+	#end
+
+	public function new() {
+		left = 10;
+		right = 20;
+	}
+
+	public function get() : Int {
+		return left #if strict_body + 1 #end;
+	}
+}
+#end
+
 class Counter {
 	public var n : Int;
 	public function new( n : Int ) {
@@ -162,6 +183,42 @@ class Reload {
 		return n;
 	}
 
+	#if strict_reload
+	static var strictState = new Counter(77);
+
+	@:hlNative("std","sys_check_reload_strict") static function checkReloadStrict( ?alt : hl.Bytes ) : Int {
+		return -2;
+	}
+
+	static function strictReload( file : String ) : Int {
+		return checkReloadStrict(Sys.systemName() == "Windows" ? @:privateAccess file.bytes : @:privateAccess file.toUtf8());
+	}
+
+	static function companion() : Int {
+		return #if strict_layout 2 #else 1 #end;
+	}
+
+	static function main() {
+		var args = Sys.args();
+		if( args.length == 0 ) {
+			if( checkReloadStrict() != -2 ) throw "Reload is disabled";
+			return;
+		}
+		var live = new StrictCounter();
+		var saved = strictState;
+		var r0 = roots();
+		if( live.get() != 10 || checkReloadStrict() != 0 ) throw "Running program should be unchanged";
+		if( strictReload(Sys.programPath() + ".missing") != -2 ) throw "Missing candidate should report an error";
+		if( strictReload(args[0]) != -1 ) throw "Swapped fields should require a restart";
+		if( live.get() != 10 || new StrictCounter().get() != 10 || companion() != 1 )
+			throw "A refused patch changed live methods";
+		if( roots() != r0 || strictState != saved || strictState.get() != 77 )
+			throw "A refused patch changed live globals";
+		if( strictReload(args[1]) != 1 ) throw "Compatible body patch should apply";
+		if( live.get() != 11 || new StrictCounter().get() != 11 ) throw "Live and fresh objects should use the new body";
+		if( strictReload(args[1]) != 0 ) throw "An applied candidate should now be unchanged";
+	}
+	#else
 	static function main() {
 		var before = value();
 		var float = float();
@@ -194,6 +251,7 @@ class Reload {
 			Sys.println("failing=" + err + " again=" + again + " added=" + added7() + added5(float));
 		}
 	}
+	#end
 
 }
 #end

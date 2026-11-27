@@ -1169,20 +1169,110 @@ hl_type *hl_module_resolve_type( hl_module *m, hl_type *t, bool err ) {
 	return NULL;
 }
 
-// returns false if the patch is refused : nothing of it is kept and c can be freed
-// returns true if it is applied, c is then used by the module
-// throws if it is applied and the entry point that is called again throws : the caller has to keep c, as if true was returned
-h_bool hl_module_patch( hl_module *m1, hl_code *c ) {
+static const uchar *reload_type_name( hl_type *t ) {
+	switch( t->kind ) {
+	case HOBJ:
+	case HSTRUCT:
+		return t->obj->name;
+	case HENUM:
+		// Anonymous enums are used for compiler-generated closure contexts.
+		return t->tenum->name[0] ? t->tenum->name : NULL;
+	default:
+		return NULL;
+	}
+}
+
+static bool reload_same_type( hl_code_hash *live, hl_type *a, hl_code_hash *candidate, hl_type *b ) {
+	if( a->kind != b->kind )
+		return false;
+	if( a->kind == HPACKED )
+		return reload_same_type(live,a->tparam,candidate,b->tparam);
+	return hl_code_hash_type(live,a) == hl_code_hash_type(candidate,b);
+}
+
+static bool reload_same_layout( hl_code_hash *live, hl_type *a, hl_code_hash *candidate, hl_type *b ) {
+	if( !reload_same_type(live,a,candidate,b) )
+		return false;
+	if( a->kind == HENUM ) {
+		hl_type_enum *e1 = a->tenum, *e2 = b->tenum;
+		if( e1->nconstructs != e2->nconstructs )
+			return false;
+		for(int i=0;i<e1->nconstructs;i++) {
+			hl_enum_construct *c1 = e1->constructs + i, *c2 = e2->constructs + i;
+			if( c1->nparams != c2->nparams || ucmp(c1->name,c2->name) != 0 )
+				return false;
+			for(int j=0;j<c1->nparams;j++)
+				if( !reload_same_type(live,c1->params[j],candidate,c2->params[j]) )
+					return false;
+		}
+		return true;
+	}
+	hl_type_obj *o1 = a->obj, *o2 = b->obj;
+	if( (o1->super == NULL) != (o2->super == NULL) )
+		return false;
+	if( o1->super && (o1->super->kind != o2->super->kind || ucmp(o1->super->obj->name,o2->super->obj->name) != 0) )
+		return false;
+	if( o1->nfields != o2->nfields || o1->nproto != o2->nproto || o1->nbindings != o2->nbindings )
+		return false;
+	for(int i=0;i<o1->nfields;i++) {
+		hl_obj_field *f1 = o1->fields + i, *f2 = o2->fields + i;
+		if( ucmp(f1->name,f2->name) != 0 || !reload_same_type(live,f1->t,candidate,f2->t) )
+			return false;
+	}
+	for(int i=0;i<o1->nproto;i++)
+		if( o1->proto[i].pindex != o2->proto[i].pindex || ucmp(o1->proto[i].name,o2->proto[i].name) != 0 )
+			return false;
+	for(int i=0;i<o1->nbindings;i++)
+		if( o1->bindings[i*2] != o2->bindings[i*2] )
+			return false;
+	return true;
+}
+
+static bool reload_same_layouts( hl_code_hash *live, hl_code_hash *candidate ) {
+	hl_code *c1 = live->code, *c2 = candidate->code;
+	int named = 0;
+	for(int i=0;i<c1->ntypes;i++)
+		if( reload_type_name(c1->types + i) )
+			named++;
+	for(int i=0;i<c2->ntypes;i++) {
+		hl_type *t2 = c2->types + i;
+		const uchar *name = reload_type_name(t2);
+		if( !name )
+			continue;
+		int j;
+		for(j=0;j<c1->ntypes;j++) {
+			hl_type *t1 = c1->types + j;
+			if( t1->kind != t2->kind )
+				continue;
+			const uchar *live_name = reload_type_name(t1);
+			if( live_name && ucmp(live_name,name) == 0 )
+				break;
+		}
+		if( j == c1->ntypes || !reload_same_layout(live,c1->types + j,candidate,t2) )
+			return false;
+		named--;
+	}
+	return named == 0;
+}
+
+// The module keeps c only after applying the patch, including when the entry point throws.
+hl_reload_result hl_module_patch( hl_module *m1, hl_code *c, bool strict ) {
+	hl_code_hash *hash = hl_code_hash_alloc(c);
+	if( strict && !reload_same_layouts(m1->hash,hash) ) {
+		hl_code_hash_free(hash);
+		return HL_RELOAD_RESTART_REQUIRED;
+	}
 	int i,i1,i2;
 	bool has_changes = false;
 	int changes_count = 0;
+	hl_reload_result result = HL_RELOAD_RESTART_REQUIRED;
 	jit_ctx *ctx = m1->jit_ctx;
 	// restored if the patch is refused
 	int *old_hashes = (int*)malloc(sizeof(int) * m1->code->nfunctions);
 	memcpy(old_hashes, m1->hash->functions_hashes, sizeof(int) * m1->code->nfunctions);
 
 	hl_module *m2 = hl_module_alloc(c);
-	m2->hash = hl_code_hash_alloc(c);
+	m2->hash = hash;
 	hl_code_hash_remap_globals(m2->hash,m1->hash);
 
 	// share global data : the new globals are stored after the ones of m1 and of the previous patches,
@@ -1202,7 +1292,7 @@ h_bool hl_module_patch( hl_module *m1, hl_code *c ) {
 		fflush(stdout);
 		free(old_hashes);
 		hl_module_free(m2);
-		return false;
+		return HL_RELOAD_RESTART_REQUIRED;
 	}
 	m2->globals_data = m1->globals_data;
 	m2->globals_indexes = m1->globals_indexes;
@@ -1298,6 +1388,7 @@ h_bool hl_module_patch( hl_module *m1, hl_code *c ) {
 	if( !has_changes ) {
 		printf("[HotReload] No changes found\n");
 		fflush(stdout);
+		result = HL_RELOAD_UNCHANGED;
 		goto failed;
 	}
 
@@ -1429,7 +1520,7 @@ h_bool hl_module_patch( hl_module *m1, hl_code *c ) {
 	free(old_hashes);
 	// the patch is applied whatever the entry point did : its exception is thrown again, for the caller to report
 	if( isExc ) hl_rethrow(exc);
-	return true;
+	return HL_RELOAD_APPLIED;
 
 failed:
 	hl_jit_free(ctx,true);
@@ -1443,7 +1534,7 @@ failed:
 	m2->globals_data = NULL;
 	m2->globals_indexes = NULL;
 	hl_module_free(m2);
-	return false;
+	return result;
 }
 
 void hl_module_free( hl_module *m ) {

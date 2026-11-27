@@ -180,7 +180,7 @@ void hl_jit_tag_callback( void *native );
 
 hl_module *hl_module_alloc( hl_code *code );
 int hl_module_init( hl_module *m, int flags );
-h_bool hl_module_patch( hl_module *m, hl_code *code );
+hl_reload_result hl_module_patch( hl_module *m, hl_code *code, bool strict );
 void hl_module_free( hl_module *m );
 // unlink from cur_modules then free. Unchecked precondition: no live object typed by the module,
 // no closure into its code and no frame of it on any thread stack (see hl_setup.unload_plugin in hl.h).
