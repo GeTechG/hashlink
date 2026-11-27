@@ -37,6 +37,22 @@ class Strings {
 			}
 		return fields;
 	}
+
+	public static function reloadHook() {
+		var fields = haxe.macro.Context.getBuildFields();
+		for( f in fields )
+			switch( f.kind ) {
+			case FFun(fun) if( f.name == "initEnum" ):
+				var original = fun.expr;
+				fun.expr = macro {
+					var hook = Reload.onReloadEntry;
+					if( hook != null ) hook();
+					$original;
+				};
+			default:
+			}
+		return fields;
+	}
 	#end
 }
 
@@ -217,6 +233,7 @@ class Reload {
 
 	#if strict_reload
 	static var strictState = new Counter(77);
+	public static var onReloadEntry : Void -> Void;
 
 	#if strict_native
 	@:hlNative("std","reload_test_missing_primitive") static function missingNative() : Int {
@@ -262,7 +279,14 @@ class Reload {
 		if( original != 0x42 || applied != 1 || patched != 0x43 )
 			throw 'Byte literal patch did not apply ($original, $applied, $patched)';
 		if( strictReload(args[4]) != 0 ) throw "Applied literal should now be unchanged";
+		var nested = 0;
+		onReloadEntry = () -> {
+			nested++;
+			if( strictReload(args[4]) != -2 ) throw "Reload from the patch entry point should be refused";
+		};
 		if( strictReload(args[5]) != 1 ) throw "Compatible body patch should apply";
+		onReloadEntry = null;
+		if( nested == 0 ) throw "The reload entry hook did not run";
 		if( live.get(0) != 11 || new StrictCounter().get(0) != 11 ) throw "Live and fresh objects should use the new body";
 		if( strictReload(args[5]) != 0 ) throw "A candidate with a new local function should now be unchanged";
 		if( strictReload(args[6]) != -1 || live.get(0) != 11 )

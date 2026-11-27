@@ -57,7 +57,8 @@ typedef struct {
 	hl_module *m;
 	vdynamic *ret;
 	int file_time;
-	code_file last_reload;
+	bool reloading;
+	code_file last_reload; // the last file stays available through process shutdown
 } main_context;
 
 // 0 if the file cannot be read
@@ -115,7 +116,13 @@ static void remember_reload( main_context *m, code_file data ) {
 	m->last_reload = data;
 }
 
-static hl_reload_result reload_file( vbyte *alt_file, bool strict ) {
+static void finish_reload( main_context *m ) {
+	hl_global_lock(true);
+	m->reloading = false;
+	hl_global_lock(false);
+}
+
+static hl_reload_result reload_candidate( vbyte *alt_file, bool strict ) {
 	main_context* m = main_ctx;
 	pchar* file = alt_file ? (pchar*)alt_file : m->file;
 	int time = strict ? m->file_time : pfiletime(file);
@@ -157,7 +164,22 @@ on_exception:
 	if( !strict ) m->file_time = time;
 	hl_code_free(code);
 	remember_reload(m,data);
+	finish_reload(m);
 	hl_rethrow(exc);
+}
+
+static hl_reload_result reload_file( vbyte *alt_file, bool strict ) {
+	main_context *m = main_ctx;
+	// The patcher shares its JIT and globals until the candidate entry point has returned.
+	hl_global_lock(true);
+	bool busy = m->reloading;
+	m->reloading = true;
+	hl_global_lock(false);
+	if( busy )
+		return HL_RELOAD_ERROR;
+	hl_reload_result result = reload_candidate(alt_file,strict);
+	finish_reload(m);
+	return result;
 }
 
 static bool check_reload( vbyte *alt_file ) {
@@ -467,7 +489,6 @@ int main(int argc, pchar *argv[]) {
 	hl_profile_setup(profile_count);
 	ctx.ret = hl_dyn_call_safe(&cl,NULL,0,&isExc);
 	hl_profile_end();
-	free(ctx.last_reload.bytes);
 	if( isExc ) {
 		hl_print_uncaught_exception(ctx.ret);
 		hl_debug_break();
