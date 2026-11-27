@@ -61,6 +61,9 @@ class Strings {
 typedef StrictArgument = #if strict_signature Float #else Int #end;
 typedef StrictNestedResult = #if strict_nested Float #else Int #end;
 
+@:keep class StrictTwinA {}
+@:keep class StrictTwinB {}
+
 class StrictParent {
 	public function new() {}
 	public function get( offset : StrictArgument ) : Int return Std.int(offset);
@@ -259,6 +262,27 @@ class Reload {
 		return text.charCodeAt(2);
 	}
 
+	static function duplicateLayout() : Int {
+		var program = Sys.programPath();
+		var code = sys.io.File.getBytes(program);
+		var name = haxe.io.Bytes.ofString("StrictTwinB");
+		var raw = hl.Bytes.fromBytes(code);
+		var rawName = hl.Bytes.fromBytes(name);
+		var changed = false;
+		for( i in 0...(code.length - name.length + 1) ) {
+			if( raw.compare(i,rawName,0,name.length) != 0 ) continue;
+			// Reuse the other class name without changing the bytecode table lengths.
+			code.set(i + name.length - 1,"A".code);
+			changed = true;
+		}
+		if( !changed ) throw "Missing named layout fixture";
+		var candidate = program + ".duplicate";
+		sys.io.File.saveBytes(candidate,code);
+		var result = strictReload(candidate);
+		sys.FileSystem.deleteFile(candidate);
+		return result;
+	}
+
 	static function main() {
 		var args = Sys.args();
 		if( args.length == 0 ) {
@@ -273,6 +297,7 @@ class Reload {
 		if( strictReload(args[0]) != -1 ) throw "Swapped fields should require a restart";
 		if( strictReload(args[1]) != -1 ) throw "Changed virtual signature should require a restart";
 		if( strictReload(args[2]) != -1 ) throw "Changed nested field type should require a restart";
+		if( duplicateLayout() != -1 ) throw "Duplicating a layout must not replace another live type";
 		if( strictReload(args[3]) != -2 ) throw "Missing native should report an error";
 		if( live.get(0) != 10 || new StrictCounter().get(0) != 10 || companion() != 1 )
 			throw "A refused patch changed live methods";

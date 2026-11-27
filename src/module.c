@@ -1206,15 +1206,56 @@ static const uchar *reload_type_name( hl_type *t ) {
 	}
 }
 
-typedef struct reload_type_pair {
+typedef struct {
 	hl_type *live;
 	hl_type *candidate;
-	const struct reload_type_pair *parent;
 } reload_type_pair;
 
-static bool reload_same_type( hl_type *a, hl_type *b, const reload_type_pair *parent );
+typedef struct {
+	reload_type_pair *pairs;
+	size_t count;
+	size_t capacity;
+} reload_type_memo;
 
-static bool reload_same_enum( hl_type_enum *a, hl_type_enum *b, const reload_type_pair *parent ) {
+static reload_type_pair *reload_pair_slot( reload_type_pair *pairs, size_t capacity, hl_type *a, hl_type *b ) {
+	size_t first = (size_t)(uintptr_t)a >> 3;
+	size_t second = (size_t)(uintptr_t)b >> 3;
+	size_t slot = (first ^ (second + (size_t)0x9E3779B9u + (first << 6) + (first >> 2))) & (capacity - 1);
+	while( pairs[slot].live && (pairs[slot].live != a || pairs[slot].candidate != b) )
+		slot = (slot + 1) & (capacity - 1);
+	return pairs + slot;
+}
+
+static bool reload_record_pair( reload_type_memo *memo, hl_type *a, hl_type *b, bool *seen ) {
+	if( memo->count == memo->capacity / 2 ) {
+		size_t capacity = memo->capacity ? memo->capacity * 2 : 64;
+		if( capacity < memo->capacity || capacity > (size_t)-1 / sizeof(reload_type_pair) )
+			return false;
+		reload_type_pair *pairs = (reload_type_pair*)calloc(capacity,sizeof(reload_type_pair));
+		if( !pairs )
+			return false;
+		for(size_t i=0;i<memo->capacity;i++) {
+			reload_type_pair pair = memo->pairs[i];
+			if( pair.live )
+				*reload_pair_slot(pairs,capacity,pair.live,pair.candidate) = pair;
+		}
+		free(memo->pairs);
+		memo->pairs = pairs;
+		memo->capacity = capacity;
+	}
+	reload_type_pair *slot = reload_pair_slot(memo->pairs,memo->capacity,a,b);
+	*seen = slot->live != NULL;
+	if( !*seen ) {
+		slot->live = a;
+		slot->candidate = b;
+		memo->count++;
+	}
+	return true;
+}
+
+static bool reload_same_type( hl_type *a, hl_type *b, reload_type_memo *memo );
+
+static bool reload_same_enum( hl_type_enum *a, hl_type_enum *b, reload_type_memo *memo ) {
 	if( a->nconstructs != b->nconstructs )
 		return false;
 	for(int i=0;i<a->nconstructs;i++) {
@@ -1222,21 +1263,23 @@ static bool reload_same_enum( hl_type_enum *a, hl_type_enum *b, const reload_typ
 		if( c1->nparams != c2->nparams || ucmp(c1->name,c2->name) != 0 )
 			return false;
 		for(int j=0;j<c1->nparams;j++)
-			if( !reload_same_type(c1->params[j],c2->params[j],parent) )
+			if( !reload_same_type(c1->params[j],c2->params[j],memo) )
 				return false;
 	}
 	return true;
 }
 
-static bool reload_same_type( hl_type *a, hl_type *b, const reload_type_pair *parent ) {
+static bool reload_same_type( hl_type *a, hl_type *b, reload_type_memo *memo ) {
 	if( a == b )
 		return true;
 	if( a == NULL || b == NULL || a->kind != b->kind )
 		return false;
-	for(const reload_type_pair *p=parent;p;p=p->parent)
-		if( p->live == a && p->candidate == b )
-			return true;
-	reload_type_pair pair = { a, b, parent };
+	// Record pairs before descending to handle cycles. A mismatch ends the whole pass.
+	bool seen;
+	if( !reload_record_pair(memo,a,b,&seen) )
+		return false;
+	if( seen )
+		return true;
 	switch( a->kind ) {
 	case HOBJ:
 	case HSTRUCT:
@@ -1245,27 +1288,27 @@ static bool reload_same_type( hl_type *a, hl_type *b, const reload_type_pair *pa
 	case HENUM:
 		if( a->tenum->name[0] || b->tenum->name[0] )
 			return ucmp(a->tenum->name,b->tenum->name) == 0;
-		return reload_same_enum(a->tenum,b->tenum,&pair);
+		return reload_same_enum(a->tenum,b->tenum,memo);
 	case HABSTRACT:
 		return ucmp(a->abs_name,b->abs_name) == 0;
 	case HREF:
 	case HNULL:
 	case HPACKED:
-		return reload_same_type(a->tparam,b->tparam,&pair);
+		return reload_same_type(a->tparam,b->tparam,memo);
 	case HFUN:
 	case HMETHOD:
 		if( a->fun->nargs != b->fun->nargs )
 			return false;
 		for(int i=0;i<a->fun->nargs;i++)
-			if( !reload_same_type(a->fun->args[i],b->fun->args[i],&pair) )
+			if( !reload_same_type(a->fun->args[i],b->fun->args[i],memo) )
 				return false;
-		return reload_same_type(a->fun->ret,b->fun->ret,&pair);
+		return reload_same_type(a->fun->ret,b->fun->ret,memo);
 	case HVIRTUAL:
 		if( a->virt->nfields != b->virt->nfields )
 			return false;
 		for(int i=0;i<a->virt->nfields;i++) {
 			hl_obj_field *f1 = a->virt->fields + i, *f2 = b->virt->fields + i;
-			if( ucmp(f1->name,f2->name) != 0 || !reload_same_type(f1->t,f2->t,&pair) )
+			if( ucmp(f1->name,f2->name) != 0 || !reload_same_type(f1->t,f2->t,memo) )
 				return false;
 		}
 		return true;
@@ -1280,32 +1323,32 @@ static hl_type *reload_function_type( hl_code_hash *hash, int findex ) {
 	return index < c->nfunctions ? c->functions[index].type : c->natives[index - c->nfunctions].t;
 }
 
-static bool reload_same_layout( hl_code_hash *live, hl_type *a, hl_code_hash *candidate, hl_type *b ) {
+static bool reload_same_layout( hl_code_hash *live, hl_type *a, hl_code_hash *candidate, hl_type *b, reload_type_memo *memo ) {
 	// Layouts must also pass the patcher's hash-based type aliasing check.
 	if( hl_code_hash_type(live,a) != hl_code_hash_type(candidate,b) )
 		return false;
 	if( a->kind == HENUM )
-		return reload_same_enum(a->tenum,b->tenum,NULL);
+		return reload_same_enum(a->tenum,b->tenum,memo);
 	hl_type_obj *o1 = a->obj, *o2 = b->obj;
-	if( !reload_same_type(o1->super,o2->super,NULL) )
+	if( !reload_same_type(o1->super,o2->super,memo) )
 		return false;
 	if( o1->nfields != o2->nfields || o1->nproto != o2->nproto || o1->nbindings != o2->nbindings )
 		return false;
 	for(int i=0;i<o1->nfields;i++) {
 		hl_obj_field *f1 = o1->fields + i, *f2 = o2->fields + i;
-		if( ucmp(f1->name,f2->name) != 0 || !reload_same_type(f1->t,f2->t,NULL) )
+		if( ucmp(f1->name,f2->name) != 0 || !reload_same_type(f1->t,f2->t,memo) )
 			return false;
 	}
 	for(int i=0;i<o1->nproto;i++) {
 		hl_obj_proto *p1 = o1->proto + i, *p2 = o2->proto + i;
 		if( p1->pindex != p2->pindex || ucmp(p1->name,p2->name) != 0 ||
-			!reload_same_type(reload_function_type(live,p1->findex),reload_function_type(candidate,p2->findex),NULL) )
+			!reload_same_type(reload_function_type(live,p1->findex),reload_function_type(candidate,p2->findex),memo) )
 			return false;
 	}
 	for(int i=0;i<o1->nbindings;i++) {
 		int *b1 = o1->bindings + i*2, *b2 = o2->bindings + i*2;
 		if( b1[0] != b2[0] ||
-			!reload_same_type(reload_function_type(live,b1[1]),reload_function_type(candidate,b2[1]),NULL) )
+			!reload_same_type(reload_function_type(live,b1[1]),reload_function_type(candidate,b2[1]),memo) )
 			return false;
 	}
 	return true;
@@ -1313,6 +1356,11 @@ static bool reload_same_layout( hl_code_hash *live, hl_type *a, hl_code_hash *ca
 
 static bool reload_same_layouts( hl_code_hash *live, hl_code_hash *candidate ) {
 	hl_code *c1 = live->code, *c2 = candidate->code;
+	reload_type_memo memo = { 0 };
+	bool *matched = (bool*)calloc(c1->ntypes,sizeof(bool));
+	if( !matched )
+		return false;
+	bool same = false;
 	int named = 0;
 	for(int i=0;i<c1->ntypes;i++)
 		if( reload_type_name(c1->types + i) )
@@ -1331,11 +1379,16 @@ static bool reload_same_layouts( hl_code_hash *live, hl_code_hash *candidate ) {
 			if( live_name && ucmp(live_name,name) == 0 )
 				break;
 		}
-		if( j == c1->ntypes || !reload_same_layout(live,c1->types + j,candidate,t2) )
-			return false;
+		if( j == c1->ntypes || matched[j] || !reload_same_layout(live,c1->types + j,candidate,t2,&memo) )
+			goto done;
+		matched[j] = true;
 		named--;
 	}
-	return named == 0;
+	same = named == 0;
+done:
+	free(matched);
+	free(memo.pairs);
+	return same;
 }
 
 // The module keeps c only after applying the patch, including when the entry point throws.
