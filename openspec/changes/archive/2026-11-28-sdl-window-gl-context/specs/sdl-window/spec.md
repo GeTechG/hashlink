@@ -25,3 +25,13 @@
 
 - **WHEN** the target is closed or incompatible, or the source is absent, closed, or has no OpenGL context
 - **THEN** the call returns `false`
+
+#### Scenario: Restore the owner after an incompatible bind
+
+- **WHEN** a bind to an incompatible target fails and the caller then binds the live source to its own surface
+- **THEN** a successful source bind makes its context current and rendering can use its existing resources
+
+#### Scenario: Run bytecode with an older SDL library
+
+- **WHEN** the installed SDL library lacks the checked binding
+- **THEN** the method returns `false`, and `renderTo()` remains available
