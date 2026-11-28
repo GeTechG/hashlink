@@ -955,6 +955,19 @@ HL_PRIM void HL_NAME(win_render_to)(SDL_Window *win, SDL_GLContext gl) {
 	SDL_GL_MakeCurrent(win, gl);
 }
 
+HL_PRIM bool HL_NAME(win_try_render_to)(SDL_Window *win, SDL_GLContext gl) {
+	if( win == NULL || gl == NULL )
+		return false;
+	bool bound = SDL_GL_MakeCurrent(win, gl);
+#ifdef HL_WIN
+	if( !bound && (SDL_GetWindowFlags(win) & SDL_WINDOW_OPENGL) ) {
+		// WGL can unbind the context on failure while SDL still caches it as current.
+		SDL_GL_MakeCurrent(NULL, NULL);
+	}
+#endif
+	return bound;
+}
+
 HL_PRIM int HL_NAME(win_get_id)(SDL_Window *window) {
 	return SDL_GetWindowID(window);
 }
@@ -994,6 +1007,7 @@ DEFINE_PRIM(_F64, win_get_opacity, TWIN);
 DEFINE_PRIM(_BOOL, win_set_opacity, TWIN _F64);
 DEFINE_PRIM(_VOID, win_swap_window, TWIN);
 DEFINE_PRIM(_VOID, win_render_to, TWIN TGL);
+DEFINE_PRIM(_BOOL, win_try_render_to, TWIN TGL);
 DEFINE_PRIM(_VOID, win_destroy, TWIN TGL);
 DEFINE_PRIM(_I32, win_get_id, TWIN);
 

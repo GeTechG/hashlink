@@ -317,6 +317,16 @@ class Window {
 		if( glctx != null ) winRenderTo(win, glctx);
 	}
 
+	/**
+		On the main thread, make the OpenGL context owned by `source` current on this window.
+		Returns false if either window is closed, the source has no context, or the bind fails.
+		Bytecode also returns false when the installed SDL library lacks the checked binding.
+		Use `source.renderToWithContext(source)` to check the switch back to the source window.
+	**/
+	public function renderToWithContext( source : Window ) : Bool {
+		return source != null && hl.Api.isPrimLoaded(winTryRenderTo) && winTryRenderTo(win, source.glctx);
+	}
+
 	public function present() {
 		if( vsync && @:privateAccess Sdl.isWin32 ) {
 			// NVIDIA OpenGL windows driver does implement vsync as an infinite loop, causing high CPU usage
@@ -466,6 +476,11 @@ class Window {
 	}
 
 	static function winRenderTo( win : WinPtr, gl : GLContext ) {
+	}
+
+	@:hlNative("?sdl", "win_try_render_to")
+	static function winTryRenderTo( win : WinPtr, gl : GLContext ) : Bool {
+		return false;
 	}
 
 	static function winDestroy( win : WinPtr, gl : GLContext ) {
