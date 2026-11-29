@@ -26,12 +26,6 @@
 #include <math.h>
 #include <setjmp.h>
 
-#ifdef HL_MINGW
-#	define SETJMP_FUN	_setjmp
-#else
-#	define SETJMP_FUN	setjmp
-#endif
-
 typedef enum {
 	LOAD_ADDR,
 	LOAD_CONST,
@@ -68,8 +62,17 @@ typedef enum {
 	STACK_OFFS,
 	CATCH,
 	ADDRESS,
+	FMATH,
 	NOP,
 } emit_op;
+
+typedef enum {
+	FM_SQRT,
+	FM_ABS,
+	FM_FLOOR,
+	FM_CEIL,
+	FM_ISNAN,
+} fmath_op;
 
 typedef enum {
 	M_NONE,
@@ -205,9 +208,11 @@ typedef struct {
 	ereg stack_pos;
 	int stack_align;
 	int debug_prefix_size;
+	int stub_regs;
 	ereg req_bit_shifts;
 	ereg req_div_a;
 	ereg req_div_b;
+	int fmath_ops;
 } regs_config;
 
 typedef struct {

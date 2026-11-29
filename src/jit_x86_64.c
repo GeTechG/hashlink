@@ -137,6 +137,9 @@ typedef enum {
 	ANDNPD,
 	ORPD,
 	XORPD,
+	SQRTSD,
+	UCOMISD,
+	MOVQR,
 	CVTSI2SD,
 	CVTSI2SS,
 	CVTTSD2SI,
@@ -269,6 +272,9 @@ static opform OP_FORMS[] = {
 	{ "ANDNPD", 0x660F55 },
 	{ "ORPD", 0x660F56 },
 	{ "XORPD", 0x660F57 },
+	{ "SQRTSD", 0xF20F51 },
+	{ "UCOMISD", 0x660F2E },
+	{ "MOVQR", 0x660F7E },
 	{ "CVTSI2SD", 0xF20F2A },
 	{ "CVTSI2SS", 0xF30F2A },
 	{ "CVTTSD2SI", 0xF20F2C },
@@ -411,13 +417,13 @@ static int scratch_float_reg = -1;
 static ereg scratch_not_param[] = { R(RAX), R(R10), R(R11) };
 
 static bool cpu_avx = false;
+static bool cpu_sse41 = false;
 
 static void detect_cpu_features() {
 #ifdef HAS_CPUID
 	unsigned int ecx;
 	uint64 xcr0;
 	cpu_avx = false;
-	if( getenv("HL_JIT_NO_AVX") ) return;
 #	ifdef _MSC_VER
 	{
 		int regs[4];
@@ -432,6 +438,8 @@ static void detect_cpu_features() {
 		if( !__get_cpuid(1,&eax,&ebx,&ecx,&edx) ) return;
 	}
 #	endif
+	cpu_sse41 = (ecx & (1<<19)) != 0;
+	if( getenv("HL_JIT_NO_AVX") ) return;
 	// AVX (bit 28) is only usable if the OS enabled XSAVE (bit 27) so that XCR0 can be read
 	if( (ecx & (1<<27)) == 0 || (ecx & (1<<28)) == 0 ) return;
 #	ifdef _MSC_VER
@@ -493,9 +501,14 @@ void hl_jit_init_regs( regs_config *cfg ) {
 	cfg->req_bit_shifts = R(RCX);
 	cfg->req_div_a = R(RAX);
 	cfg->req_div_b = R(RCX);
+	cfg->fmath_ops = (1 << FM_SQRT) | (1 << FM_ABS) | (1 << FM_ISNAN);
+	if( cpu_sse41 ) cfg->fmath_ops |= (1 << FM_FLOOR) | (1 << FM_CEIL);
 	cfg->stack_reg = R(RSP);
 	cfg->stack_pos = R(RBP);
 	cfg->stack_align = 16;
+#	ifdef WIN64_UNWIND_TABLES
+	cfg->stub_regs = 32;
+#	endif
 #	ifdef GEN_DEBUG
 	cfg->debug_prefix_size = 6;
 #	endif
@@ -1213,6 +1226,9 @@ static int emit_lea_rel( code_ctx *ctx, ereg out ) {
 	return pos;
 }
 
+// COMISS/COMISD set the flags like an unsigned compare, and UI8/UI16 values are unsigned
+#define IS_UNSIGNED_CMP(mode)	(IS_FLOAT(mode) || (mode) == M_UI8 || (mode) == M_UI16)
+
 static int get_cond_jump( code_ctx *ctx ) {
 	int prev = 0;
 	einstr *p;
@@ -1230,19 +1246,19 @@ static int get_cond_jump( code_ctx *ctx ) {
 		op = JNotZero;
 		break;
 	case OJSGte:
-		op = IS_FLOAT(p->mode) ? JUGte : JSGte;
+		op = IS_UNSIGNED_CMP(p->mode) ? JUGte : JSGte;
 		break;
 	case OJSGt:
-		op = IS_FLOAT(p->mode) ? JUGt : JSGt;
+		op = IS_UNSIGNED_CMP(p->mode) ? JUGt : JSGt;
 		break;
 	case OJUGte:
 		op = JUGte;
 		break;
 	case OJSLt:
-		op = IS_FLOAT(p->mode) ? JULt : JSLt;
+		op = IS_UNSIGNED_CMP(p->mode) ? JULt : JSLt;
 		break;
 	case OJSLte:
-		op = IS_FLOAT(p->mode) ? JULte : JSLte;
+		op = IS_UNSIGNED_CMP(p->mode) ? JULte : JSLte;
 		break;
 	case OJULt:
 		op = JULt;
@@ -1414,7 +1430,7 @@ void hl_codegen_function( jit_ctx *jit ) {
 			break;
 		case PUSH_CONST:
 			if( e->mode != M_PTR ) jit_assert();
-			if( (e->value&0xFF) == e->value )
+			if( (int64)e->value == (signed char)e->value )
 				emit_ext(ctx,PUSH8, VAL_CONST, UNUSED, M_PTR, e->value);
 			else if( (e->value&0xFFFFFFFF) == e->value )
 				emit_ext(ctx,_PUSH, VAL_CONST, UNUSED, M_I32, e->value); // will push 64bits
@@ -1695,14 +1711,84 @@ void hl_codegen_function( jit_ctx *jit ) {
 					jit_assert();
 					break;
 				}
-				// cvtsi2ss/sd reads a 64 bits source only with REX.W
-				emit_mode op_mode = e->op == CONV_UNSIGNED || ((op == CVTSI2SS || op == CVTSI2SD) && in_mode == M_PTR) ? M_PTR : e->mode;
+				// int-to-float reads a 64-bit source when the input is 64-bit
+				emit_mode op_mode = e->op == CONV_UNSIGNED || ((op == CVTSI2SD || op == CVTSI2SS) && in_mode == M_PTR) ? M_PTR : e->mode;
 				if( IS_REG(out) || op == _MOV )
 					EMIT(op,out,r,op_mode);
 				else {
 					ereg r2 = get_tmp(e->mode);
 					EMIT(op,r2,r,op_mode);
 					emit_mov(ctx,out,r2,e->mode);
+				}
+			}
+			break;
+		case FMATH:
+			{
+				ereg a = e->a;
+				ereg ftmp = get_tmp(M_F64);
+				switch( e->size_offs ) {
+				case FM_SQRT:
+					{
+						if( !IS_REG(a) ) {
+							emit_mov(ctx,ftmp,a,M_F64);
+							a = ftmp;
+						}
+						ereg d = IS_REG(out) ? out : ftmp;
+						EMIT(SQRTSD,d,a,M_F64);
+						if( d != out ) emit_mov(ctx,out,d,M_F64);
+					}
+					break;
+				case FM_ABS:
+					if( IS_REG(a) )
+						EMIT(MOVQR,a,RTMP,M_PTR);
+					else
+						emit_mov(ctx,RTMP,a,M_PTR);
+					EMIT(SHL,RTMP,MK_CONST(1),M_PTR);
+					EMIT(SHR,RTMP,MK_CONST(1),M_PTR);
+					if( IS_REG(out) )
+						EMIT(MOVQ,out,RTMP,M_PTR);
+					else
+						emit_mov(ctx,out,RTMP,M_PTR);
+					break;
+				case FM_FLOOR:
+				case FM_CEIL:
+					{
+						if( !IS_REG(a) ) {
+							emit_mov(ctx,ftmp,a,M_F64);
+							a = ftmp;
+						}
+						int fr = REG_REG(ftmp) - 64, ar = REG_REG(a) - 64;
+						B(0x66);
+						if( (fr | ar) & 8 ) B(0x40 | ((fr & 8) ? 4 : 0) | ((ar & 8) ? 1 : 0));
+						B(0x0F);
+						B(0x3A);
+						B(0x0B);
+						MOD_RM(3,fr,ar);
+						B(e->size_offs == FM_FLOOR ? 9 : 10);
+						ereg d = IS_REG(out) ? out : RTMP;
+						EMIT(CVTTSD2SI,d,ftmp,M_I32);
+						if( d != out ) emit_mov(ctx,out,d,M_I32);
+					}
+					break;
+				case FM_ISNAN:
+					{
+						if( !IS_REG(a) ) {
+							emit_mov(ctx,ftmp,a,M_F64);
+							a = ftmp;
+						}
+						ereg d = IS_REG(out) ? out : RTMP;
+						int dr = REG_REG(d);
+						EMIT(XOR,d,d,M_I32);
+						EMIT(UCOMISD,a,a,M_F64);
+						if( dr >= 4 ) B(0x40 | ((dr & 8) ? 1 : 0));
+						B(0x0F);
+						B(0x9A);
+						MOD_RM(3,0,dr);
+						if( d != out ) emit_mov(ctx,out,d,M_UI8);
+					}
+					break;
+				default:
+					jit_assert();
 				}
 			}
 			break;
@@ -1836,29 +1922,34 @@ void hl_codegen_init( jit_ctx *jit ) {
 	int_arr_reset(&ctx->const_refs);
 	int_arr_free(&ctx->const_addr);
 	int_arr_reset(&ctx->far_funs);
-	byte_reserve(ctx->code,1024);
-	ctx->code.cur -= 1024;
 
-	// generate hl_null_access stub
-	ctx->null_access_pos = jit->out_pos + byte_count(ctx->code);
-	EMIT(_PUSH,R(RBP),UNUSED,M_PTR);
-	EMIT(_MOV,R(RBP),R(RSP),M_PTR);
-	EMIT(SUB,R(RSP),MK_CONST(0x20),M_PTR);
-	emit_ext(ctx,_MOV,R(RAX),VAL_CONST,M_PTR,(int_val)hl_null_access);
-	EMIT(_CALL,R(RAX),UNUSED,M_PTR);
-	BREAK();
-	flush_function(ctx, ctx->null_access_pos);
-
-	// generate hl_null_field access stub
-	ctx->null_field_pos = jit->out_pos + byte_count(ctx->code);
-	EMIT(_PUSH,R(RBP),UNUSED,M_PTR);
-	EMIT(_MOV,R(RBP),R(RSP),M_PTR);
-	EMIT(SUB,R(RSP),MK_CONST(0x28),M_PTR);
-	EMIT(_MOV,jit->cfg.regs.arg[0],MK_ADDR(RBP,HL_WSIZE*2),M_I32);
-	emit_ext(ctx,_MOV,R(RAX),VAL_CONST,M_PTR,(int_val)hl_jit_null_field_access);
-	EMIT(_CALL,R(RAX),UNUSED,M_PTR);
-	BREAK();
-	flush_function(ctx, ctx->null_field_pos);
+	// generate hl_null_access and hl_null_field access stubs
+	for(int field=0;field<2;field++) {
+		byte_reserve(ctx->code,1024);
+		ctx->code.cur -= 1024;
+		int pos = jit->out_pos + byte_count(ctx->code);
+		if( field ) ctx->null_field_pos = pos; else ctx->null_access_pos = pos;
+		EMIT(_PUSH,R(RBP),UNUSED,M_PTR);
+		EMIT(_MOV,R(RBP),R(RSP),M_PTR);
+		int nregs = jit->mod->debug ? jit->cfg.stub_regs : 0;
+		EMIT(SUB,R(RSP),MK_CONST(0x20 + (field + nregs) * HL_WSIZE),M_PTR);
+		if( nregs ) {
+			for(int r=0;r<nregs;r++) {
+				if( r == RSP || r == RBP ) continue;
+				emit_mov(ctx, MK_ADDR(RBP,(r - nregs) * HL_WSIZE), r < 16 ? R(r) : MMX(r - 16), r < 16 ? M_PTR : M_F64);
+			}
+			emit_mov(ctx, RTMP, MK_ADDR(RBP,0), M_PTR);
+			emit_mov(ctx, MK_ADDR(RBP,(RBP - nregs) * HL_WSIZE), RTMP, M_PTR);
+			EMIT(_LEA,RTMP,MK_ADDR(RBP,(field + 2) * HL_WSIZE),M_PTR);
+			emit_mov(ctx, MK_ADDR(RBP,(RSP - nregs) * HL_WSIZE), RTMP, M_PTR);
+		}
+		if( field ) EMIT(_MOV,jit->cfg.regs.arg[0],MK_ADDR(RBP,HL_WSIZE*2),M_I32);
+		emit_ext(ctx,_MOV,R(RAX),VAL_CONST,M_PTR,field ? (int_val)hl_jit_null_field_access : (int_val)hl_null_access);
+		EMIT(_CALL,R(RAX),UNUSED,M_PTR);
+		if( nregs && hl_jit_null_rets[field] < 0 ) hl_jit_null_rets[field] = jit->out_pos + byte_count(ctx->code);
+		BREAK();
+		flush_function(ctx, pos);
+	}
 
 	// generate c2hl stub
 	jit->code_funs.c2hl = jit->out_pos + byte_count(ctx->code);
@@ -1984,6 +2075,7 @@ void hl_codegen_init( jit_ctx *jit ) {
 		jit->code_funs.trampoline = jit->out_pos + byte_count(ctx->code);
 
 		EMIT(_PUSH,R(RBP),UNUSED,M_PTR);
+		EMIT(_MOV,R(RBP),R(RSP),M_PTR);
 		EMIT(SUB,R(RSP),MK_CONST(frame),M_PTR);
 		for(int i=0;i<nregs;i++) {
 			bool is_float = i >= cfg->regs.npersists;
@@ -1995,7 +2087,7 @@ void hl_codegen_init( jit_ctx *jit ) {
 			emit_mov(ctx, MK_ADDR(RSP,shadow + i), R(R10), M_PTR);
 		}
 		EMIT(_CALL,RTMP,UNUSED,M_PTR);
-		hl_jit_trampoline = jit->out_pos + byte_count(ctx->code);
+		if( hl_jit_trampoline < 0 ) hl_jit_trampoline = jit->out_pos + byte_count(ctx->code);
 		emit_mov(ctx, MK_ADDR(RSP,-HL_WSIZE), R(RBP), M_PTR);
 		EMIT(ADD,R(RSP),MK_CONST(frame),M_PTR);
 		EMIT(_POP,R(RBP),UNUSED,M_PTR);

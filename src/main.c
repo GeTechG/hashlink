@@ -100,12 +100,16 @@ static code_file read_code_file( const pchar *file, bool print_errors ) {
 	return data;
 }
 
-static hl_code *load_code( const pchar *file, char **error_msg, bool print_errors ) {
+static hl_code *load_code( const pchar *file, char **error_msg, bool print_errors, bool keep_data ) {
 	code_file data = read_code_file(file,print_errors);
 	if( data.bytes == NULL )
 		return NULL;
 	hl_code *code = hl_code_read(data.bytes,data.size,error_msg);
-	free(data.bytes);
+	if( code && keep_data ) {
+		code->raw_data = data.bytes;
+		code->raw_size = data.size;
+	} else
+		free(data.bytes);
 	return code;
 }
 
@@ -114,6 +118,33 @@ static main_context* main_ctx = NULL;
 static void remember_reload( main_context *m, code_file data ) {
 	free(m->last_reload.bytes);
 	m->last_reload = data;
+}
+
+static bool check_reload_bytecode7( vbyte *alt_file ) {
+	main_context* m = main_ctx;
+	pchar* file = alt_file ? (pchar*)alt_file : m->file;
+	bool changed;
+	if( !hl_hot_reload_file_changed(file) )
+		return false;
+	char *error_msg = NULL;
+	hl_code *code = load_code(file, &error_msg, false, hl_setup.is_debugger_enabled);
+	if( code == NULL )
+		return false;
+	if( code->version != m->code->version ) {
+		free(code->raw_data);
+		hl_code_free(code);
+		hl_free(&code->alloc);
+		return false;
+	}
+	changed = hl_module_patch(m->m, code);
+	if( !changed ) {
+		free(code->raw_data);
+		code->raw_data = NULL;
+	}
+	hl_hot_reload_file_loaded(code);
+	hl_code_free(code);
+	if( !changed ) hl_free(&code->alloc);
+	return changed;
 }
 
 static void finish_reload( main_context *m ) {
@@ -144,11 +175,17 @@ static hl_reload_result reload_candidate( vbyte *alt_file, bool strict ) {
 	}
 	if( code == NULL )
 		return HL_RELOAD_ERROR;
+	if( code->version >= 7 ) {
+		hl_code_free(code);
+		hl_free(&code->alloc);
+		free(data.bytes);
+		return HL_RELOAD_RESTART_REQUIRED;
+	}
 	// If the entry point throws, the patch is already applied and owns the code.
 	hl_trap_ctx trap;
 	vdynamic *exc;
 	hl_trap(trap, exc, on_exception);
-	hl_reload_result result = hl_module_patch(m->m, code, strict);
+	hl_reload_result result = hl_module_patch_legacy(m->m, code, strict);
 	hl_endtrap(trap);
 	if( !strict ) m->file_time = time;
 	hl_code_free(code);
@@ -191,31 +228,37 @@ static hl_reload_result check_reload_strict( vbyte *alt_file ) {
 }
 
 // the module of a plugin, initialized but not started. NULL if it could not be loaded : nothing of it is kept
-static hl_module *load_plugin_module( pchar *file ) {
+static hl_module *load_plugin_module( pchar *file, bool unloadable ) {
 	char *error_msg = NULL;
-	hl_code *code = load_code(file, &error_msg, false);
+	hl_code *code = load_code(file, &error_msg, false, !unloadable && hl_setup.is_debugger_enabled);
 	if( code == NULL )
 		return NULL;
 	int i;
 	for(i=0;i<code->ntypes;i++) {
-		hl_type *t1 = code->types + i;
+		hl_type *t1 = code->types[i];
 		if( t1->kind != HOBJ && t1->kind != HSTRUCT ) continue;
 		hl_type *t2 = hl_module_resolve_type(main_ctx->m, t1, false);
 		// ensure that cast will work between types !
 		if( t2 ) t1->obj->name = t2->obj->name;
 	}
 	hl_module *m = hl_module_alloc(code);
-	if( m != NULL && !hl_module_init(m,0) ) {
-		hl_module_free(m);
-		m = NULL;
+	if( m != NULL ) {
+		m->unloadable = unloadable;
+		if( !hl_module_init(m,0) ) {
+			hl_module_free(m);
+			m = NULL;
+		}
 	}
 	hl_code_free(code);
-	if( m == NULL ) hl_free(&code->alloc);
+	if( m == NULL ) {
+		free(code->raw_data);
+		hl_free(&code->alloc);
+	}
 	return m;
 }
 
 static bool load_plugin( pchar *file ) {
-	hl_module *m = load_plugin_module(file);
+	hl_module *m = load_plugin_module(file,false);
 	if( m == NULL )
 		return false;
 	vclosure cl;
@@ -256,7 +299,7 @@ on_exception:
 }
 
 static int load_plugin_id( pchar *file ) {
-	hl_module *m = load_plugin_module(file);
+	hl_module *m = load_plugin_module(file,true);
 	if( m == NULL )
 		return -1;
 	int i;
@@ -451,7 +494,8 @@ int main(int argc, pchar *argv[]) {
 	hl_register_thread(&ctx);
 	main_ctx = &ctx;
 	ctx.file = file;
-	ctx.code = load_code(file, &error_msg, true);
+	hl_setup.hot_reload = hot_reload;
+	ctx.code = load_code(file, &error_msg, true, hot_reload && debug_port > 0);
 	if( ctx.code == NULL ) {
 		if( error_msg ) printf("%s\n", error_msg);
 		return 1;
@@ -462,9 +506,14 @@ int main(int argc, pchar *argv[]) {
 	if( !hl_module_init(ctx.m,(hot_reload?HL_MODULE_HOT_RELOAD:0) | (dump?HL_MODULE_DUMP:0) | (debug_port > 0 && !debug_opt?HL_MODULE_DEBUG:0)) )
 		return 3;
 	if( hot_reload ) {
-		ctx.file_time = pfiletime(ctx.file);
-		hl_setup.reload_check = check_reload;
-		hl_setup.reload_check_strict = check_reload_strict;
+		if( ctx.code->version >= 7 ) {
+			hl_hot_reload_file_init(ctx.file, ctx.code);
+			hl_setup.reload_check = check_reload_bytecode7;
+		} else {
+			ctx.file_time = pfiletime(ctx.file);
+			hl_setup.reload_check = check_reload;
+			hl_setup.reload_check_strict = check_reload_strict;
+		}
 	}
 	hl_setup.load_plugin = load_plugin;
 	hl_setup.load_plugin_id = load_plugin_id;

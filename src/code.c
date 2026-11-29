@@ -37,6 +37,7 @@ typedef struct {
 	int pos;
 	const char *error;
 	hl_code *code;
+	hl_alloc *alloc;
 } hl_reader;
 
 #undef ERROR
@@ -127,9 +128,9 @@ static hl_type *hl_get_type( hl_reader *r ) {
 	int i = INDEX();
 	if( i < 0 || i >= r->code->ntypes ) {
 		ERROR("Invalid type index");
-		i = 0;
+		return &hlt_void;
 	}
-	return r->code->types + i;
+	return r->code->types[i];
 }
 
 static const char *hl_read_string( hl_reader *r ) {
@@ -164,6 +165,12 @@ const uchar *hl_get_ustring( hl_code *code, int index ) {
 	return str;
 }
 
+const uchar *hl_function_lname( hl_code *code, hl_function *f ) {
+	if( !code->lnames || f->obj ) return NULL;
+	int k = code->lnames[f - code->functions];
+	return k < 0 ? NULL : hl_get_ustring(code, k);
+}
+
 static const uchar *hl_read_ustring( hl_reader *r ) {
 	int i = INDEX();
 	if( i < 0 || i >= r->code->nstrings ) {
@@ -181,9 +188,9 @@ static void hl_read_type( hl_reader *r, hl_type *t ) {
 		{
 			int i;
 			int nargs = READ();
-			t->fun = (hl_type_fun*)hl_zalloc(&r->code->alloc,sizeof(hl_type_fun));
+			t->fun = (hl_type_fun*)hl_zalloc(r->alloc,sizeof(hl_type_fun));
 			t->fun->nargs = nargs;
-			t->fun->args = (hl_type**)hl_malloc(&r->code->alloc,sizeof(hl_type*)*nargs);
+			t->fun->args = (hl_type**)hl_malloc(r->alloc,sizeof(hl_type*)*nargs);
 			for(i=0;i<nargs;i++)
 				t->fun->args[i] = hl_get_type(r);
 			t->fun->ret = hl_get_type(r);
@@ -208,16 +215,16 @@ static void hl_read_type( hl_reader *r, hl_type *t ) {
 				ERROR("Invalid type global");
 				global = 0;
 			}
-			t->obj = (hl_type_obj*)hl_malloc(&r->code->alloc,sizeof(hl_type_obj));
+			t->obj = (hl_type_obj*)hl_malloc(r->alloc,sizeof(hl_type_obj));
 			t->obj->name = name;
-			t->obj->super = super < 0 ? NULL : r->code->types + super;
+			t->obj->super = super < 0 ? NULL : r->code->types[super];
 			t->obj->global_value = (void**)(int_val)global;
 			t->obj->nfields = nfields;
 			t->obj->nproto = nproto;
 			t->obj->nbindings = nbindings;
-			t->obj->fields = (hl_obj_field*)hl_malloc(&r->code->alloc,sizeof(hl_obj_field)*nfields);
-			t->obj->proto = (hl_obj_proto*)hl_malloc(&r->code->alloc,sizeof(hl_obj_proto)*nproto);
-			t->obj->bindings = (int*)hl_malloc(&r->code->alloc,sizeof(int)*nbindings*2);
+			t->obj->fields = (hl_obj_field*)hl_malloc(r->alloc,sizeof(hl_obj_field)*nfields);
+			t->obj->proto = (hl_obj_proto*)hl_malloc(r->alloc,sizeof(hl_obj_proto)*nproto);
+			t->obj->bindings = (int*)hl_malloc(r->alloc,sizeof(int)*nbindings*2);
 			t->obj->rt = NULL;
 			t->obj->m = NULL;
 			for(i=0;i<nfields;i++) {
@@ -233,6 +240,7 @@ static void hl_read_type( hl_reader *r, hl_type *t ) {
 				p->findex = UINDEX();
 				p->pindex = INDEX();
 				if( p->findex >= nfuns ) ERROR("Invalid proto function");
+				if( p->pindex >= nfuns ) ERROR("Invalid proto slot");
 			}
 			for(i=0;i<nbindings;i++) {
 				t->obj->bindings[i<<1] = UINDEX();
@@ -245,9 +253,9 @@ static void hl_read_type( hl_reader *r, hl_type *t ) {
 		{
 			int i;
 			int nfields = hl_read_count(r,sizeof(hl_obj_field));
-			t->virt = (hl_type_virtual*)hl_malloc(&r->code->alloc,sizeof(hl_type_virtual));
+			t->virt = (hl_type_virtual*)hl_malloc(r->alloc,sizeof(hl_type_virtual));
 			t->virt->nfields = nfields;
-			t->virt->fields = (hl_obj_field*)hl_malloc(&r->code->alloc,sizeof(hl_obj_field)*nfields);
+			t->virt->fields = (hl_obj_field*)hl_malloc(r->alloc,sizeof(hl_obj_field)*nfields);
 			for(i=0;i<nfields;i++) {
 				hl_obj_field *f = t->virt->fields + i;
 				f->name = hl_read_ustring(r);
@@ -262,7 +270,7 @@ static void hl_read_type( hl_reader *r, hl_type *t ) {
 	case HENUM:
 		{
 			int i,j;
-			t->tenum = hl_malloc(&r->code->alloc,sizeof(hl_type_enum));
+			t->tenum = hl_malloc(r->alloc,sizeof(hl_type_enum));
 			t->tenum->name = hl_read_ustring(r);
 			t->tenum->global_value = (void**)(int_val)UINDEX();
 			if( (int)(int_val)t->tenum->global_value > r->code->nglobals ) {
@@ -270,15 +278,24 @@ static void hl_read_type( hl_reader *r, hl_type *t ) {
 				t->tenum->global_value = NULL;
 			}
 			t->tenum->nconstructs = hl_read_count(r,sizeof(hl_enum_construct));
-			t->tenum->constructs = (hl_enum_construct*)hl_malloc(&r->code->alloc, sizeof(hl_enum_construct)*t->tenum->nconstructs);
+			t->tenum->constructs = (hl_enum_construct*)hl_malloc(r->alloc, sizeof(hl_enum_construct)*t->tenum->nconstructs);
 			for(i=0;i<t->tenum->nconstructs;i++) {
 				hl_enum_construct *c = t->tenum->constructs + i;
 				c->name = hl_read_ustring(r);
 				c->nparams = hl_read_count(r,sizeof(hl_type*));
-				c->params = (hl_type**)hl_malloc(&r->code->alloc,sizeof(hl_type*)*c->nparams);
-				c->offsets = (int*)hl_malloc(&r->code->alloc,sizeof(int)*c->nparams);
+				c->params = (hl_type**)hl_malloc(r->alloc,sizeof(hl_type*)*c->nparams);
+				c->offsets = (int*)hl_malloc(r->alloc,sizeof(int)*c->nparams);
 				for(j=0;j<c->nparams;j++)
 					c->params[j] = hl_get_type(r);
+				c->pnames = NULL;
+				if( r->code->version >= 7 && c->nparams ) {
+					c->pnames = (const uchar**)hl_malloc(r->alloc,sizeof(uchar*)*c->nparams);
+					for(j=0;j<c->nparams;j++) {
+						int k = UINDEX();
+						if( k > r->code->nstrings ) ERROR("Invalid enum parameter name");
+						c->pnames[j] = k > 0 && k <= r->code->nstrings ? hl_get_ustring(r->code,k - 1) : NULL;
+					}
+				}
 			}
 		}
 		break;
@@ -430,6 +447,11 @@ static void hl_read_function( hl_reader *r, hl_function *f ) {
 	f->ops = (hl_opcode*)hl_malloc(&r->code->falloc, f->nops * sizeof(hl_opcode));
 	for(i=0;i<f->nops;i++)
 		hl_read_opcode(r, f, f->ops+i);
+	if( r->code->version >= 7 ) {
+		int k = UINDEX();
+		if( k > r->code->nstrings ) ERROR("Invalid local function name");
+		r->code->lnames[f - r->code->functions] = k - 1;
+	}
 }
 
 #undef CHK_ERROR
@@ -523,7 +545,7 @@ static void hl_check_objs( hl_reader *r ) {
 	hl_code *c = r->code;
 	int i, j;
 	for(i=0;i<c->ntypes;i++) {
-		hl_type *t = c->types + i, *s;
+		hl_type *t = c->types[i], *s;
 		int depth = 0, nfields = 0;
 		if( t->kind == HPACKED && t->tparam->kind != HOBJ && t->tparam->kind != HSTRUCT ) {
 			ERROR("Invalid packed type");
@@ -892,6 +914,18 @@ static void hl_read_constant( hl_reader *r, hl_constant *k ) {
 			ERROR("Invalid constant string");
 }
 
+int hl_code_read_header( const unsigned char *data, int size, int *file_size, unsigned char *build_id ) {
+	*file_size = -1;
+	if( size < 4 || data[0] != 'H' || data[1] != 'L' || data[2] != 'B' )
+		return -1;
+	int version = data[3];
+	if( version < 7 ) return version;
+	if( size < HL_HEADER_SIZE ) return -1;
+	*file_size = (int)(data[4] | (data[5] << 8) | (data[6] << 16) | ((unsigned)data[7] << 24));
+	memcpy(build_id, data + 8, HL_BUILD_ID_SIZE);
+	return version;
+}
+
 hl_code *hl_code_read( const unsigned char *data, int size, char **error_msg ) {
 	hl_reader _r = { data, size, 0, 0, NULL };
 	hl_reader *r = &_r;
@@ -899,7 +933,7 @@ hl_code *hl_code_read( const unsigned char *data, int size, char **error_msg ) {
 	hl_alloc alloc;
 	int i;
 	int flags;
-	int max_version = 6;
+	int max_version = 7;
 	hl_alloc_init(&alloc);
 	c = hl_zalloc(&alloc,sizeof(hl_code));
 	c->alloc = alloc;
@@ -907,10 +941,18 @@ hl_code *hl_code_read( const unsigned char *data, int size, char **error_msg ) {
 	if( READ() != 'H' || READ() != 'L' || READ() != 'B' )
 		EXIT("Invalid HL bytecode header");
 	r->code = c;
+	r->alloc = &c->alloc;
 	c->version = READ();
 	if( c->version <= 1 || c->version > max_version ) {
 		printf("Found version %d while HL %d.%d supports up to %d\n",c->version,HL_VERSION>>16,(HL_VERSION>>8)&0xFF,max_version);
 		EXIT("Unsupported bytecode version");
+	}
+	if( c->version >= 7 ) {
+		c->file_size = hl_read_i32(r);
+		for(i=0;i<HL_BUILD_ID_SIZE;i++)
+			c->build_id[i] = READ();
+		if( c->file_size != size )
+			EXIT("Truncated bytecode");
 	}
 	flags = UINDEX();
 	c->nints = hl_read_count(r,sizeof(int));
@@ -960,9 +1002,55 @@ hl_code *hl_code_read( const unsigned char *data, int size, char **error_msg ) {
 		c->debugfiles = hl_read_strings(r, c->ndebugfiles, &c->debugfiles_lens);
 		CHK_ERROR();
 	}
-	ALLOC(c->types, hl_type, c->ntypes);
+	{
+		int types_pos = r->pos;
+		size_t size = 0;
+		int j;
+		char *data;
+		hl_alloc tmp;
+		hl_alloc_init(&tmp);
+		hl_type *ttypes = (hl_type*)hl_zalloc(&tmp, sizeof(hl_type) * c->ntypes);
+		int *nprotos = (int*)hl_zalloc(&tmp, sizeof(int) * c->ntypes);
+		c->types = (hl_type**)hl_malloc(&tmp, sizeof(hl_type*) * c->ntypes);
+		for(i=0;i<c->ntypes;i++)
+			c->types[i] = ttypes + i;
+		r->alloc = &tmp;
+		for(i=0;i<c->ntypes && !r->error;i++)
+			hl_read_type(r, ttypes + i);
+		r->alloc = &c->alloc;
+		if( !r->error ) hl_check_objs(r);
+		if( r->error ) {
+			hl_free(&tmp);
+			CHK_ERROR();
+		}
+		for(i=0;i<c->ntypes;i++) {
+			hl_type *t = ttypes + i;
+			int depth = 0;
+			while( t && (t->kind == HOBJ || t->kind == HSTRUCT) && depth++ < c->ntypes ) {
+				for(j=0;j<t->obj->nproto;j++)
+					if( t->obj->proto[j].pindex >= nprotos[i] ) nprotos[i] = t->obj->proto[j].pindex + 1;
+				t = t->obj->super;
+			}
+			if( ttypes[i].kind == HOBJ || ttypes[i].kind == HSTRUCT ) nprotos[i] += hl_setup.hot_reload ? HL_HOT_RELOAD_VSLOTS : 0;
+			size += sizeof(hl_type) + nprotos[i] * sizeof(void*);
+			if( size > 0x40000000 ) {
+				hl_free(&tmp);
+				EXIT("Invalid type table size");
+			}
+		}
+		data = (char*)hl_zalloc(&c->alloc, size);
+		ALLOC(c->types, hl_type*, c->ntypes);
+		ALLOC(c->types_vslots, int, c->ntypes);
+		for(i=0;i<c->ntypes;i++) {
+			c->types_vslots[i] = nprotos[i];
+			c->types[i] = (hl_type*)data;
+			data += sizeof(hl_type) + nprotos[i] * sizeof(void*);
+		}
+		hl_free(&tmp);
+		r->pos = types_pos;
+	}
 	for(i=0;i<c->ntypes;i++) {
-		hl_read_type(r, c->types + i);
+		hl_read_type(r, c->types[i]);
 		CHK_ERROR();
 	}
 	hl_check_objs(r);
@@ -982,6 +1070,7 @@ hl_code *hl_code_read( const unsigned char *data, int size, char **error_msg ) {
 	}
 	CHK_ERROR();
 	ALLOC(c->functions, hl_function, c->nfunctions);
+	if( c->version >= 7 ) ALLOC(c->lnames, int, c->nfunctions);
 	for(i=0;i<c->nfunctions;i++) {
 		hl_read_function(r,c->functions+i);
 		CHK_ERROR();
@@ -1025,6 +1114,17 @@ hl_code *hl_code_read( const unsigned char *data, int size, char **error_msg ) {
 
 void hl_code_free( hl_code *c ) {
 	hl_free(&c->falloc);
+}
+
+int hl_code_type_index( hl_code *c, hl_type *t ) {
+	int min = 0, max = c->ntypes;
+	while( min < max ) {
+		int mid = (min + max) >> 1;
+		hl_type *tm = c->types[mid];
+		if( tm == t ) return mid;
+		if( tm < t ) min = mid + 1; else max = mid;
+	}
+	return -1;
 }
 
 static const unsigned int crc32_table[] =
@@ -1159,7 +1259,7 @@ static int hash_type_first( hl_type *t, bool isrec ) {
 }
 
 #undef HTYPE
-#define HTYPE(t) H32(h->types_hashes[t - h->code->types])
+#define HTYPE(t) H32(h->types_hashes[hl_code_type_index(h->code,t)])
 
 static int hash_type_rec( hl_code_hash *h, hl_type *t ) {
 	int hash = -1;
@@ -1275,7 +1375,7 @@ static int hash_fun( hl_code_hash *h, hl_function *f ) {
 			break;
 		case OType:
 			H32(o->p1);
-			HTYPE(c->types + o->p2);
+			HTYPE(c->types[o->p2]);
 			break;
 		case OCall0:
 			H32(o->p1);
@@ -1396,13 +1496,13 @@ static int hash_fun( hl_code_hash *h, hl_function *f ) {
 	return hash;
 }
 
-int hl_code_hash_type( hl_code_hash *h, hl_type *t ) {
+int hl_legacy_code_hash_type( hl_code_hash *h, hl_type *t ) {
 	int hash = -1;
 	HTYPE(t);
 	return hash;
 }
 
-hl_code_hash *hl_code_hash_alloc( hl_code *c ) {
+hl_code_hash *hl_legacy_code_hash_alloc( hl_code *c ) {
 	int i;
 	hl_code_hash *h = malloc(sizeof(hl_code_hash));
 	memset(h,0,sizeof(hl_code_hash));
@@ -1420,10 +1520,10 @@ hl_code_hash *hl_code_hash_alloc( hl_code *c ) {
 
 	h->types_hashes = malloc(sizeof(int) * c->ntypes);
 	for(i=0;i<c->ntypes;i++)
-		h->types_hashes[i] = hash_type_first(c->types + i, false);
+		h->types_hashes[i] = hash_type_first(c->types[i], false);
 	int *types_hashes = malloc(sizeof(int) * c->ntypes); // use a second buffer for order-indepedent
 	for(i=0;i<c->ntypes;i++)
-		types_hashes[i] = h->types_hashes[i] ^ hash_type_rec(h, c->types + i);
+		types_hashes[i] = h->types_hashes[i] ^ hash_type_rec(h, c->types[i]);
 	free(h->types_hashes);
 	h->types_hashes = types_hashes;
 
@@ -1432,19 +1532,19 @@ hl_code_hash *hl_code_hash_alloc( hl_code *c ) {
 		hl_type *t = c->globals[i];
 		h->globals_signs[i] = i | 0x80000000;
 		if( t->kind == HABSTRACT )
-			h->globals_signs[i] = hl_code_hash_type(h,t); // some global abstracts allocated by compiler
+			h->globals_signs[i] = hl_legacy_code_hash_type(h,t); // some global abstracts allocated by compiler
 	}
 	for(i=0;i<c->ntypes;i++) {
-		hl_type *t = c->types + i;
+		hl_type *t = c->types[i];
 		switch( t->kind ) {
 		case HOBJ:
 		case HSTRUCT:
 			if( t->obj->global_value )
-				h->globals_signs[(int)(int_val)t->obj->global_value - 1] = hl_code_hash_type(h,t);
+				h->globals_signs[(int)(int_val)t->obj->global_value - 1] = hl_legacy_code_hash_type(h,t);
 			break;
 		case HENUM:
 			if( t->tenum->global_value )
-				h->globals_signs[(int)(int_val)t->tenum->global_value - 1] = hl_code_hash_type(h,t);
+				h->globals_signs[(int)(int_val)t->tenum->global_value - 1] = hl_legacy_code_hash_type(h,t);
 			break;
 		default:
 			break;
@@ -1494,18 +1594,18 @@ hl_code_hash *hl_code_hash_alloc( hl_code *c ) {
 		int j, rank = 0;
 		if( h->globals_signs[i] != (i | 0x80000000) ) continue;
 		for(j=0;j<i;j++)
-			if( h->globals_signs[j] == (j | 0x80000000) && hl_code_hash_type(h,c->globals[j]) == hl_code_hash_type(h,c->globals[i]) )
+			if( h->globals_signs[j] == (j | 0x80000000) && hl_legacy_code_hash_type(h,c->globals[j]) == hl_legacy_code_hash_type(h,c->globals[i]) )
 				rank++;
 		h->globals_signs[i] = rank | 0x80000000;
 	}
 
 	for(i=0;i<c->nglobals;i++)
-		h->globals_signs[i] ^= hl_code_hash_type(h,c->globals[i]);
+		h->globals_signs[i] ^= hl_legacy_code_hash_type(h,c->globals[i]);
 	return h;
 }
 
 
-void hl_code_hash_remap_globals( hl_code_hash *hnew, hl_code_hash *hold ) {
+void hl_legacy_code_hash_remap_globals( hl_code_hash *hnew, hl_code_hash *hold ) {
 	hl_code *c = hnew->code;
 	int i;
 	int old_start = 0;
@@ -1560,7 +1660,7 @@ void hl_code_hash_remap_globals( hl_code_hash *hnew, hl_code_hash *hold ) {
 	hnew->globals_signs = nsigns;
 
 	for(i=0;i<c->ntypes;i++) {
-		hl_type *t = c->types + i;
+		hl_type *t = c->types[i];
 		switch( t->kind ) {
 		case HSTRUCT:
 		case HOBJ:
@@ -1599,7 +1699,7 @@ void hl_code_hash_remap_globals( hl_code_hash *hnew, hl_code_hash *hold ) {
 	free(remap);
 }
 
-void hl_code_hash_finalize( hl_code_hash *h ) {
+void hl_legacy_code_hash_finalize( hl_code_hash *h ) {
 	hl_code *c = h->code;
 	int i;
 	h->functions_signs = malloc(sizeof(int) * (c->nfunctions + c->nnatives));
@@ -1618,7 +1718,7 @@ void hl_code_hash_finalize( hl_code_hash *h ) {
 	}
 }
 
-void hl_code_hash_free( hl_code_hash *h ) {
+void hl_legacy_code_hash_free( hl_code_hash *h ) {
 	free(h->functions_hashes);
 	free(h->functions_indexes);
 	free(h->functions_signs);

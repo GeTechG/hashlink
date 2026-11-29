@@ -26,6 +26,8 @@ static jit_ctx *current_ctx = NULL;
 static jmp_buf *abort_jmp = NULL;
 
 int hl_jit_trampoline = -1;
+int hl_jit_null_rets[2] = { -1, -1 };
+int hl_jit_stub_regs = 0;
 
 static hl_alloc callback_alloc = {0};
 static ptr_set callback_natives = {0};
@@ -204,6 +206,8 @@ void hl_jit_reset( jit_ctx *ctx, hl_module *m ) {
 void *hl_jit_previous_function( hl_module *m, hl_module *previous, int findex ) {
 	if( previous == NULL || m->hash == NULL )
 		return NULL;
+	if( m->functions_extern )
+		return m->functions_extern[findex];
 	int old_idx = m->hash->functions_hashes[m->functions_indexes[findex]];
 	if( old_idx < 0 )
 		return NULL;
@@ -420,6 +424,7 @@ void *hl_jit_code( jit_ctx *ctx, hl_module *m, int *codesize, hl_debug_infos **d
 	hl_codegen_final(ctx);
 	arg_reg_count = ctx->cfg.regs.nargs;
 	arg_fp_count = ctx->cfg.floats.nargs;
+	hl_jit_stub_regs = ctx->cfg.stub_regs;
 	// keep the first module's stubs : later modules (plugins) can be unloaded (hl_module_remove)
 	if( call_jit_c2hl == hl_jit_assert ) {
 		call_jit_c2hl = ctx->final_code + ctx->code_funs.c2hl;

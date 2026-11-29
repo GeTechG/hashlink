@@ -299,7 +299,7 @@ HL_PRIM hl_runtime_obj *hl_get_obj_rt( hl_type *ot ) {
 	t->largest_field = largest_field;
 	t->nmethods = p ? p->nmethods : o->nproto;
 	t->methods = NULL;
-	ot->vobj_proto = NULL;
+	ot->vobj_table = NULL;
 
 	// fields lookup
 	compareHash = hl_hash_gen(USTR("__compare"),false);
@@ -369,26 +369,23 @@ HL_API hl_runtime_obj *hl_get_obj_proto( hl_type *ot ) {
 	int i;
 	int nmethods, nbindings;
 	void **fptr, **methods;
-	if( ot->vobj_proto && t->methods ) return t;
+	if( ot->vobj_table && t->methods ) return t;
 	if( o->super ) p = hl_get_obj_proto(o->super);
 
 	hl_global_lock(true);
 
-	if( ot->vobj_proto && t->methods ) {
+	if( ot->vobj_table && t->methods ) {
 		hl_global_lock(false);
 		return t;
 	}
 
-	if( t->nproto ) {
-		fptr = (void**)hl_malloc(alloc, sizeof(void*) * t->nproto);
-		if( p )
-			memcpy(fptr, p->t->vobj_proto, p->nproto * sizeof(void*));
-		for(i=0;i<o->nproto;i++) {
-			hl_obj_proto *p = o->proto + i;
-			if( p->pindex >= 0 ) fptr[p->pindex] = m->functions_ptrs[p->findex];
-		}
-	} else
-		fptr = (void**)1;
+	fptr = hl_vobj_proto(ot);
+	if( p )
+		memcpy(fptr, hl_vobj_proto(o->super), p->nproto * sizeof(void*));
+	for(i=0;i<o->nproto;i++) {
+		hl_obj_proto *pr = o->proto + i;
+		if( pr->pindex >= 0 ) fptr[pr->pindex] = m->functions_ptrs[pr->findex];
+	}
 
 	// never NULL, even without methods : it is what tells the proto is ready
 	methods = (void**)hl_malloc(alloc, sizeof(void*) * (t->nmethods ? t->nmethods : 1));
@@ -480,7 +477,7 @@ HL_API hl_runtime_obj *hl_get_obj_proto( hl_type *ot ) {
 
 	// publish last : both are read without the lock, t->methods is what hl_alloc_obj waits for
 	OBJ_PUBLISH_BARRIER();
-	ot->vobj_proto = fptr;
+	ot->vobj_table = fptr;
 	t->methods = methods;
 
 	hl_global_lock(false);
@@ -493,7 +490,7 @@ HL_API void hl_flush_proto( hl_type *ot ) {
 	hl_type_obj *o = ot->obj;
 	hl_runtime_obj *rt = ot->obj->rt;
 	hl_module_context *m = o->m;
-	if( !rt || !ot->vobj_proto ) return;
+	if( !rt || !ot->vobj_table ) return;
 	for(i=0;i<o->nbindings;i++) {
 		int fid = o->bindings[i<<1];
 		int mid = o->bindings[(i<<1)|1];
