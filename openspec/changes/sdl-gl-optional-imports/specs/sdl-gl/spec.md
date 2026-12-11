@@ -38,6 +38,10 @@ Calling any of the eight direct optional OpenGL 4.2/4.3 wrappers (`memoryBarrier
 - **WHEN** `glMultiDrawElementsIndirect` resolved on the active desktop context and the caller queries `sdl.GL.getConfigParameter(0)`
 - **THEN** the call returns `1`
 
+#### Scenario: Switching between contexts with different support
+- **WHEN** two live desktop contexts have different availability for optional GL 4.2/4.3 symbols and the caller switches between them via `Window.renderTo()` or `Window.renderToWithContext()` without calling `GL.init()` again
+- **THEN** `getConfigParameter(0)`, `setDebug`, and optional wrappers reflect the newly current context rather than stale pointers from the previous context
+
 ### Requirement: Framebuffer completeness check
 `sdl.GL.checkFramebufferStatus(target)` SHALL invoke `glCheckFramebufferStatus(target)` and return the OpenGL framebuffer status enum for the bound framebuffer.
 
@@ -48,6 +52,10 @@ Calling any of the eight direct optional OpenGL 4.2/4.3 wrappers (`memoryBarrier
 #### Scenario: Incomplete framebuffer
 - **WHEN** an empty framebuffer with no attachments is bound and `sdl.GL.checkFramebufferStatus(GL.FRAMEBUFFER)` is called
 - **THEN** it returns a non-complete status such as `GL.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT`
+
+#### Scenario: Bytecode startup with an older SDL library
+- **WHEN** bytecode compiled against the updated `sdl.GL` starts with an older `sdl.hdll` that does not export `gl_check_framebuffer_status`
+- **THEN** startup succeeds as long as `checkFramebufferStatus` is not called
 
 ### Requirement: Shader program deletion
 `sdl.GL.deleteProgram(p)` SHALL delete the shader program object `p` via `glDeleteProgram` and safely ignore `null`.
