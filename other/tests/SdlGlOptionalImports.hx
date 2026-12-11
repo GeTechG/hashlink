@@ -121,14 +121,65 @@ class SdlGlOptionalImports {
 		win.destroy();
 	}
 
+	static function testContextSwitch() {
+		// Interposer treats the first live context as full GL 4.3+ and any other
+		// live context as missing the 10 optional GL 4.2/4.3 symbols.
+		Sdl.setGLOptions(4, 3, 24, 8, Sdl.DOUBLE_BUFFER | Sdl.GL_CORE_PROFILE, 1);
+		var fullWin = new Window("HL GL Full Context", 64, 64);
+		check(GL.getConfigParameter(0) == 1, "full context initial getConfigParameter(0)");
+		check(GL.setDebug(true), "full context initial setDebug(true)");
+		check(GL.setDebug(false), "full context initial setDebug(false)");
+		GL.memoryBarrier(GL.ALL_BARRIER_BITS);
+		check(GL.getError() == GL.NO_ERROR, "full context initial memoryBarrier");
+
+		Sdl.setGLOptions(3, 3, 24, 8, Sdl.DOUBLE_BUFFER | Sdl.GL_CORE_PROFILE, 1);
+		var strictWin = new Window("HL GL Strict Context", 64, 64);
+		check(GL.getConfigParameter(0) == 0, "strict context initial getConfigParameter(0)");
+		check(!GL.setDebug(true), "strict context initial setDebug(true)");
+		expectUnresolved("strict context memoryBarrier", () -> GL.memoryBarrier(GL.ALL_BARRIER_BITS));
+
+		// Switch back to fullWin WITHOUT calling GL.init()
+		fullWin.renderTo();
+		check(GL.getConfigParameter(0) == 1, "full context after renderTo getConfigParameter(0)");
+		check(GL.setDebug(true), "full context after renderTo setDebug(true)");
+		check(GL.setDebug(false), "full context after renderTo setDebug(false)");
+		GL.memoryBarrier(GL.ALL_BARRIER_BITS);
+		check(GL.getError() == GL.NO_ERROR, "full context after renderTo memoryBarrier");
+
+		// Switch back to strictWin WITHOUT calling GL.init()
+		strictWin.renderTo();
+		check(GL.getConfigParameter(0) == 0, "strict context after renderTo getConfigParameter(0)");
+		check(!GL.setDebug(true), "strict context after renderTo setDebug(true)");
+		check(!GL.setDebug(false), "strict context after renderTo setDebug(false)");
+		check(GL.getError() == GL.NO_ERROR, "strict context after renderTo setDebug error state");
+		expectUnresolved("strict context after renderTo memoryBarrier", () -> GL.memoryBarrier(GL.ALL_BARRIER_BITS));
+		expectUnresolved("strict context after renderTo multiDrawElementsIndirect",
+			() -> GL.multiDrawElementsIndirect(GL.TRIANGLES, GL.UNSIGNED_INT, new hl.Bytes(20), 1, 0));
+
+		// Switch via renderToWithContext back to fullWin's context on strictWin's surface
+		check(strictWin.renderToWithContext(fullWin), "renderToWithContext(fullWin)");
+		check(GL.getConfigParameter(0) == 1, "full context via renderToWithContext getConfigParameter(0)");
+		GL.memoryBarrier(GL.ALL_BARRIER_BITS);
+		check(GL.getError() == GL.NO_ERROR, "full context via renderToWithContext memoryBarrier");
+
+		// Restore strictWin's own context
+		check(strictWin.renderToWithContext(strictWin), "renderToWithContext(strictWin)");
+		check(GL.getConfigParameter(0) == 0, "strict context restored getConfigParameter(0)");
+		expectUnresolved("strict context restored memoryBarrier", () -> GL.memoryBarrier(GL.ALL_BARRIER_BITS));
+
+		strictWin.destroy();
+		fullWin.destroy();
+	}
+
 	static function main() {
 		var args = Sys.args();
 		if (args.length != 1)
-			throw "Expected --strict-33, --missing-optional, or --full-gl";
+			throw "Expected --strict-33, --missing-optional, --context-switch, or --full-gl";
 		Sdl.init();
 		switch (args[0]) {
 			case "--strict-33": testStrict33();
 			case "--missing-optional": testMissingOptional();
+			case "--context-switch": testContextSwitch();
 			case "--full-gl": testFullGl();
 			case other: throw "Unknown mode: " + other;
 		}

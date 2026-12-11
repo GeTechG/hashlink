@@ -151,6 +151,12 @@ class GL {
 	}
 
 	public static function deleteProgram( p : Program ) {
+		if( p != null )
+			deleteProgramNative(p);
+	}
+
+	@:hlNative("sdl","gl_delete_program")
+	static function deleteProgramNative( p : Program ) {
 	}
 
 	public static function bindFragDataLocation( p : Program, colorNumber : Int, name : String ) : Void {
@@ -316,6 +322,7 @@ class GL {
 	public static function deleteFramebuffer( f : Framebuffer ) {
 	}
 
+	@:hlNative("?sdl","gl_check_framebuffer_status")
 	public static function checkFramebufferStatus( target : Int ) : Int {
 		return 0;
 	}

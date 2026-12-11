@@ -56,13 +56,35 @@
 #include "GLImports.h"
 #undef GL_IMPORT
 #undef GL_IMPORT_OPTIONAL
-#define GL_IMPORT(fun,t)	fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun); if( fun == NULL ) return 1
-#define GL_IMPORT_OPTIONAL(fun,t)	fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun)
 #ifndef __APPLE__
-#define GL_IMPORT_OPT(fun, t) PFNGL##t##PROC fun = NULL; if ( !fun ) { fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun); if( fun == NULL ) hl_error("function not resolved"); }
-#define GL_REQUIRE_OPT(fun, t) do { if( !fun ) { fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun); if( !fun ) hl_error("function not resolved"); } } while(0)
 #define HL_GL_HAS_DYNAMIC_OPTIONAL 1
+static SDL_GLContext gl_opt_ctx = NULL;
+static void GLLoadOptionalAPI( void ) {
+	SDL_GLContext ctx = SDL_GL_GetCurrentContext();
+	gl_opt_ctx = ctx;
+	if( !ctx ) {
+#		define GL_IMPORT(fun, t)
+#		define GL_IMPORT_OPTIONAL(fun, t) fun = NULL
+#		include "GLImports.h"
+#		undef GL_IMPORT
+#		undef GL_IMPORT_OPTIONAL
+		return;
+	}
+#	define GL_IMPORT(fun, t)
+#	define GL_IMPORT_OPTIONAL(fun, t) fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun)
+#	include "GLImports.h"
+#	undef GL_IMPORT
+#	undef GL_IMPORT_OPTIONAL
+}
+static void GLEnsureOptionalAPI( void ) {
+	if( SDL_GL_GetCurrentContext() != gl_opt_ctx )
+		GLLoadOptionalAPI();
+}
+#define GL_IMPORT_OPT(fun, t) PFNGL##t##PROC fun = NULL; if ( !fun ) { fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun); if( fun == NULL ) hl_error("function not resolved"); }
+#define GL_REQUIRE_OPT(fun, t) do { GLEnsureOptionalAPI(); if( !fun ) hl_error("function not resolved"); } while(0)
 #endif
+#define GL_IMPORT(fun,t)	fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun); if( fun == NULL ) return 1
+#define GL_IMPORT_OPTIONAL(fun,t)
 #endif
 
 #if !defined GL_IMPORT_OPT
@@ -76,6 +98,9 @@
 #endif
 
 static int GLLoadAPI() {
+#ifdef HL_GL_HAS_DYNAMIC_OPTIONAL
+	GLLoadOptionalAPI();
+#endif
 #	include "GLImports.h"
 	return 0;
 }
@@ -98,8 +123,7 @@ HL_PRIM bool HL_NAME(gl_init)() {
 HL_PRIM bool HL_NAME(gl_set_debug)( bool enable ) {
 #ifdef GL_VERSION_4_3
 #ifdef HL_GL_HAS_DYNAMIC_OPTIONAL
-	if( !glDebugMessageControl ) glDebugMessageControl = (PFNGLDEBUGMESSAGECONTROLPROC)SDL_GL_GetProcAddress("glDebugMessageControl");
-	if( !glDebugMessageCallback ) glDebugMessageCallback = (PFNGLDEBUGMESSAGECALLBACKPROC)SDL_GL_GetProcAddress("glDebugMessageCallback");
+	GLEnsureOptionalAPI();
 	if( !glDebugMessageControl || !glDebugMessageCallback )
 		return false;
 #endif
@@ -657,6 +681,7 @@ HL_PRIM int HL_NAME(gl_get_config_parameter)( int feature ) {
 	case 0:
 #		ifdef GL_VERSION_4_3
 #		ifdef HL_GL_HAS_DYNAMIC_OPTIONAL
+		GLEnsureOptionalAPI();
 		return glMultiDrawElementsIndirect != NULL ? 1 : 0;
 #		else
 		return 1;

@@ -29,10 +29,12 @@ timeout 30 haxe -cp "$root/libs/sdl" -cp "$root/other/tests" -main SdlGlOptional
 cat > "$scratch/null_optional_gl.c" <<'EOF'
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef void (*fn_ptr)(void);
 typedef fn_ptr (*get_proc_fn)(const char *);
+typedef void *(*get_ctx_fn)(void);
 
 static const char *const OPTIONAL_PROCS[] = {
     "glMemoryBarrier",
@@ -48,20 +50,44 @@ static const char *const OPTIONAL_PROCS[] = {
     NULL
 };
 
+static int is_optional_proc(const char *proc) {
+    if (!proc) return 0;
+    for (int i = 0; OPTIONAL_PROCS[i] != NULL; i++) {
+        if (strcmp(proc, OPTIONAL_PROCS[i]) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void *resolve_sdl_sym(const char *name) {
+    void *sym = dlsym(RTLD_NEXT, name);
+    if (!sym) {
+        void *sdl = dlopen("libSDL3.so.0", RTLD_LAZY | RTLD_NOLOAD);
+        if (!sdl) sdl = dlopen("libSDL3.so", RTLD_LAZY | RTLD_NOLOAD);
+        if (sdl) sym = dlsym(sdl, name);
+    }
+    return sym;
+}
+
 fn_ptr SDL_GL_GetProcAddress(const char *proc) {
     static get_proc_fn real_get_proc = NULL;
-    if (!real_get_proc) {
-        real_get_proc = (get_proc_fn)dlsym(RTLD_NEXT, "SDL_GL_GetProcAddress");
-        if (!real_get_proc) {
-            void *sdl = dlopen("libSDL3.so.0", RTLD_LAZY | RTLD_NOLOAD);
-            if (!sdl) sdl = dlopen("libSDL3.so", RTLD_LAZY | RTLD_NOLOAD);
-            if (sdl) real_get_proc = (get_proc_fn)dlsym(sdl, "SDL_GL_GetProcAddress");
-        }
-    }
-    if (proc) {
-        for (int i = 0; OPTIONAL_PROCS[i] != NULL; i++) {
-            if (strcmp(proc, OPTIONAL_PROCS[i]) == 0)
+    static get_ctx_fn real_get_ctx = NULL;
+    static void *capable_ctx = NULL;
+    if (!real_get_proc)
+        real_get_proc = (get_proc_fn)resolve_sdl_sym("SDL_GL_GetProcAddress");
+    if (!real_get_ctx)
+        real_get_ctx = (get_ctx_fn)resolve_sdl_sym("SDL_GL_GetCurrentContext");
+
+    if (is_optional_proc(proc)) {
+        const char *mode = getenv("HL_TEST_OPT_MODE");
+        if (mode && strcmp(mode, "first-ctx-only") == 0 && real_get_ctx) {
+            void *ctx = real_get_ctx();
+            if (ctx && !capable_ctx)
+                capable_ctx = ctx;
+            if (!ctx || ctx != capable_ctx)
                 return NULL;
+        } else {
+            return NULL;
         }
     }
     return real_get_proc ? real_get_proc(proc) : NULL;
@@ -77,7 +103,15 @@ cc -shared -fPIC -O2 -o "$scratch/libnull_optional_gl.so" "$scratch/null_optiona
         timeout 30 xvfb-run -a "$root/hl" "$scratch/test.hl" --missing-optional
 )
 
-# 3. OpenGL 4.3+ context where optional symbols resolve
+# 3. Switching between two live contexts with different optional symbol availability
+(
+    cd "$root"
+    LD_PRELOAD="$scratch/libnull_optional_gl.so" \
+        HL_TEST_OPT_MODE=first-ctx-only \
+        timeout 30 xvfb-run -a "$root/hl" "$scratch/test.hl" --context-switch
+)
+
+# 4. OpenGL 4.3+ context where optional symbols resolve
 (
     cd "$root"
     timeout 30 xvfb-run -a "$root/hl" "$scratch/test.hl" --full-gl
