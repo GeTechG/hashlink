@@ -34,6 +34,7 @@
 
 #ifdef HL_GLES
 #	define GL_IMPORT(fun, t)
+#	define GL_IMPORT_OPTIONAL(fun, t)
 #	define ES_NOT_SUPPORTED hl_error("Not supported by GLES3")
 #	define glBindFragDataLocation(...) ES_NOT_SUPPORTED
 #	define glBindImageTexture(...) ES_NOT_SUPPORTED
@@ -51,11 +52,16 @@
 
 #if !defined(HL_CONSOLE) && !defined(GL_IMPORT)
 #define GL_IMPORT(fun, t) PFNGL##t##PROC fun
+#define GL_IMPORT_OPTIONAL(fun, t) static PFNGL##t##PROC fun = NULL
 #include "GLImports.h"
 #undef GL_IMPORT
+#undef GL_IMPORT_OPTIONAL
 #define GL_IMPORT(fun,t)	fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun); if( fun == NULL ) return 1
+#define GL_IMPORT_OPTIONAL(fun,t)	fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun)
 #ifndef __APPLE__
 #define GL_IMPORT_OPT(fun, t) PFNGL##t##PROC fun = NULL; if ( !fun ) { fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun); if( fun == NULL ) hl_error("function not resolved"); }
+#define GL_REQUIRE_OPT(fun, t) do { if( !fun ) { fun = (PFNGL##t##PROC)SDL_GL_GetProcAddress(#fun); if( !fun ) hl_error("function not resolved"); } } while(0)
+#define HL_GL_HAS_DYNAMIC_OPTIONAL 1
 #endif
 #endif
 
@@ -63,6 +69,10 @@
 #define GL_IMPORT_OPT(fun, t)
 #define glMultiDrawElementsIndirectCountARB(...) hl_error("function not resolved");
 #define glCopyImageSubData(...) hl_error("function not resolved");
+#endif
+
+#if !defined GL_REQUIRE_OPT
+#define GL_REQUIRE_OPT(fun, t)
 #endif
 
 static int GLLoadAPI() {
@@ -87,6 +97,12 @@ HL_PRIM bool HL_NAME(gl_init)() {
 
 HL_PRIM bool HL_NAME(gl_set_debug)( bool enable ) {
 #ifdef GL_VERSION_4_3
+#ifdef HL_GL_HAS_DYNAMIC_OPTIONAL
+	if( !glDebugMessageControl ) glDebugMessageControl = (PFNGLDEBUGMESSAGECONTROLPROC)SDL_GL_GetProcAddress("glDebugMessageControl");
+	if( !glDebugMessageCallback ) glDebugMessageCallback = (PFNGLDEBUGMESSAGECALLBACKPROC)SDL_GL_GetProcAddress("glDebugMessageCallback");
+	if( !glDebugMessageControl || !glDebugMessageCallback )
+		return false;
+#endif
 	if( enable ) {
 		glEnable(GL_DEBUG_OUTPUT);
 		glDebugMessageControl(GL_DONT_CARE, GL_DEBUG_TYPE_PERFORMANCE, GL_DONT_CARE, 0, NULL, GL_FALSE);
@@ -233,7 +249,7 @@ HL_PRIM vdynamic *HL_NAME(gl_create_program)() {
 }
 
 HL_PRIM void HL_NAME(gl_delete_program)( vdynamic *s ) {
-	glDeleteProgram(s->v.i);
+	glDeleteProgram(ZIDX(s));
 }
 
 HL_PRIM void HL_NAME(gl_bind_frag_data_location)( vdynamic *p, int colNum, vstring *name ) {
@@ -346,6 +362,7 @@ HL_PRIM void HL_NAME(gl_bind_texture)( int t, vdynamic *texture ) {
 }
 
 HL_PRIM void HL_NAME(gl_bind_image_texture)( int unit, int texture, int level, bool layered, int layer, int access, int format ) {
+	GL_REQUIRE_OPT(glBindImageTexture, BINDIMAGETEXTURE);
 	glBindImageTexture(unit, texture, level, layered, layer, access, format);
 }
 
@@ -373,6 +390,7 @@ HL_PRIM void HL_NAME(gl_copy_image_sub_data)( vdynamic *src, int srcTarget, int 
 
 HL_PRIM void HL_NAME(gl_tex_storage2d)( int target, int levels, int internalFormat, int width, int height) {
 #ifndef __APPLE__
+	GL_REQUIRE_OPT(glTexStorage2D, TEXSTORAGE2D);
 	glTexStorage2D(target, levels, internalFormat, width, height);
 #else
     hl_error("glTexStorage2d is not supported on Apple platforms");
@@ -381,6 +399,7 @@ HL_PRIM void HL_NAME(gl_tex_storage2d)( int target, int levels, int internalForm
 
 HL_PRIM void HL_NAME(gl_tex_storage3d)( int target, int levels, int internalFormat, int width, int height, int depth) {
 #ifndef __APPLE__
+	GL_REQUIRE_OPT(glTexStorage3D, TEXSTORAGE3D);
 	glTexStorage3D(target, levels, internalFormat, width, height, depth);
 #else
 	hl_error("glTexStorage3d is not supported on Apple platforms");
@@ -464,6 +483,10 @@ HL_PRIM void HL_NAME(gl_framebuffer_texture_layer)( int target, int attach, vdyn
 HL_PRIM void HL_NAME(gl_delete_framebuffer)( vdynamic *f ) {
 	unsigned int ff = (unsigned)f->v.i;
 	glDeleteFramebuffers(1, &ff);
+}
+
+HL_PRIM int HL_NAME(gl_check_framebuffer_status)( int target ) {
+	return (int)glCheckFramebufferStatus(target);
 }
 
 HL_PRIM void HL_NAME(gl_read_pixels)( int x, int y, int width, int height, int format, int type, vbyte *data ) {
@@ -590,10 +613,12 @@ HL_PRIM void HL_NAME(gl_uniform_matrix4fv)( vdynamic *u, bool transpose, vbyte *
 
 // compute
 HL_PRIM void HL_NAME(gl_dispatch_compute)( int num_groups_x, int num_groups_y, int num_groups_z ) {
+	GL_REQUIRE_OPT(glDispatchCompute, DISPATCHCOMPUTE);
 	glDispatchCompute(num_groups_x, num_groups_y, num_groups_z);
 }
 
 HL_PRIM void HL_NAME(gl_memory_barrier)( int barriers ) {
+	GL_REQUIRE_OPT(glMemoryBarrier, MEMORYBARRIER);
 	glMemoryBarrier(barriers);
 }
 
@@ -617,6 +642,7 @@ HL_PRIM void HL_NAME(gl_draw_arrays_instanced)( int mode, int first, int count, 
 
 HL_PRIM void HL_NAME(gl_multi_draw_elements_indirect)( int mode, int type, vbyte *data, int count, int stride ) {
 #	ifdef GL_VERSION_4_3
+	GL_REQUIRE_OPT(glMultiDrawElementsIndirect, MULTIDRAWELEMENTSINDIRECT);
 	glMultiDrawElementsIndirect(mode, type, data, count, stride);
 #	endif
 }
@@ -630,7 +656,11 @@ HL_PRIM int HL_NAME(gl_get_config_parameter)( int feature ) {
 	switch( feature ) {
 	case 0:
 #		ifdef GL_VERSION_4_3
+#		ifdef HL_GL_HAS_DYNAMIC_OPTIONAL
+		return glMultiDrawElementsIndirect != NULL ? 1 : 0;
+#		else
 		return 1;
+#		endif
 #		else
 		return 0;
 #		endif
@@ -731,6 +761,7 @@ HL_PRIM void HL_NAME(gl_uniform_block_binding)( vdynamic *p, int index, int bind
 
 HL_PRIM int HL_NAME(gl_get_program_resource_index)( vdynamic *p, int type, vstring *name ) {
 #ifndef __APPLE__
+	GL_REQUIRE_OPT(glGetProgramResourceIndex, GETPROGRAMRESOURCEINDEX);
 	char *cname = hl_to_utf8(name->bytes);
 	return (int)glGetProgramResourceIndex(p->v.i, type, cname);
 #else
@@ -740,6 +771,7 @@ HL_PRIM int HL_NAME(gl_get_program_resource_index)( vdynamic *p, int type, vstri
 
 HL_PRIM void HL_NAME(gl_shader_storage_block_binding)( vdynamic *p, int index, int binding ) {
 #ifndef __APPLE__
+	GL_REQUIRE_OPT(glShaderStorageBlockBinding, SHADERSTORAGEBLOCKBINDING);
 	glShaderStorageBlockBinding(p->v.i, index, binding);
 #else
 	hl_error("glShaderStorageBlockBinding is not supported on Apple platforms");
@@ -818,6 +850,7 @@ DEFINE_PRIM(_VOID,gl_framebuffer_texture,_I32 _I32 _NULL(_I32) _I32);
 DEFINE_PRIM(_VOID,gl_framebuffer_texture2d,_I32 _I32 _I32 _NULL(_I32) _I32);
 DEFINE_PRIM(_VOID,gl_framebuffer_texture_layer,_I32 _I32 _NULL(_I32) _I32 _I32);
 DEFINE_PRIM(_VOID,gl_delete_framebuffer,_NULL(_I32));
+DEFINE_PRIM(_I32,gl_check_framebuffer_status,_I32);
 DEFINE_PRIM(_VOID,gl_read_pixels,_I32 _I32 _I32 _I32 _I32 _I32 _BYTES);
 DEFINE_PRIM(_VOID,gl_read_buffer,_I32);
 DEFINE_PRIM(_VOID,gl_draw_buffers,_I32 _BYTES);

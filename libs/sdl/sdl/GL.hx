@@ -150,6 +150,9 @@ class GL {
 		return null;
 	}
 
+	public static function deleteProgram( p : Program ) {
+	}
+
 	public static function bindFragDataLocation( p : Program, colorNumber : Int, name : String ) : Void {
 	}
 
@@ -311,6 +314,10 @@ class GL {
 	}
 
 	public static function deleteFramebuffer( f : Framebuffer ) {
+	}
+
+	public static function checkFramebufferStatus( target : Int ) : Int {
+		return 0;
 	}
 
 	public static function readBuffer( mode : Int ) {
