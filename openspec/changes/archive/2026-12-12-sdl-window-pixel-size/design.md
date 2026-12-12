@@ -13,4 +13,4 @@ Expose an exact pixel size and independent notifications for pixel size and disp
 
 ## Verification
 
-Exercise a window resize in an X11 session and check that Haxe receives both logical and pixel-size notifications with the window ID. Compare the reported dimensions to SDL and check the failure result after destroying the window.
+Exercise a window resize using SDL's offscreen video driver and check that Haxe receives both logical and pixel-size notifications with the window ID. Compare the reported dimensions to SDL and check the failure result after destroying the window.
