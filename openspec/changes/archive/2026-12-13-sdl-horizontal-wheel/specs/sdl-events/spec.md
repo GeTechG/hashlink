@@ -8,7 +8,7 @@ With matching Haxe and native SDL bindings, `sdl.Sdl.processEvents` SHALL delive
 - **THEN** the handler receives the fractional movement on the active axis and zero on the inactive axis, regardless of the previous event
 
 #### Scenario: Combined horizontal and vertical movement
-- **WHEN** SDL reports signed fractional movement on both axes
+- **WHEN** SDL reports signed fractional movement on both axes with normal wheel direction
 - **THEN** the handler receives both deltas with their original signs
 
 #### Scenario: Flipped wheel direction
