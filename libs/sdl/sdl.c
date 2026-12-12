@@ -109,7 +109,7 @@ typedef struct {
 	bool keyRepeat;
 	int reference;
 	int value;
-	int __unused;
+	float wheelDeltaX;
 	int window;
 	vbyte* dropFile;
 	vbyte* text;
@@ -370,10 +370,12 @@ HL_PRIM bool HL_NAME(event_loop)( event_data *event ) {
 		case SDL_EVENT_MOUSE_WHEEL:
 			event->type = MouseWheel;
 			event->window = e.wheel.windowID;
+			event->wheelDeltaX = e.wheel.x;
 			event->wheelDelta = e.wheel.y;
-#						if SDL_VERSION_ATLEAST(2,0,4)
-			if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) event->wheelDelta *= -1;
-#						endif
+			if( e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ) {
+				event->wheelDeltaX = -event->wheelDeltaX;
+				event->wheelDelta = -event->wheelDelta;
+			}
 			event->mouseX = (int)e.wheel.mouse_x;
 			event->mouseY = (int)e.wheel.mouse_y;
 			break;

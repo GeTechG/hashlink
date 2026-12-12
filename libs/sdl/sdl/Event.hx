@@ -7,6 +7,7 @@ package sdl;
 	public var mouseXRel : Int;
 	public var mouseYRel : Int;
 	public var button : Int;
+	/** Vertical scroll delta for MouseWheel events. */
 	public var wheelDelta : Single;
 	public var state : WindowStateChange;
 	public var keyCode : Int;
@@ -14,7 +15,8 @@ package sdl;
 	public var keyRepeat : Bool;
 	public var reference : Int;
 	public var value : Int;
-	public var __unused : Int;
+	/** Horizontal scroll delta for MouseWheel events. Requires a matching native SDL library. */
+	public var wheelDeltaX : Single;
 	public var windowId : Int;
 	public var dropFile: hl.Bytes;
 	/** UTF-8 text: the committed text for TextInput (`keyCode` holds only its first 4 bytes), the composition for TextEditing (`value` = start, `reference` = length). */
