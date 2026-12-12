@@ -1,7 +1,7 @@
 import sdl.Sdl;
 import sdl.Window;
 
-// Run with SDL_VIDEO_DRIVER=offscreen after building hl and sdl.hdll.
+// Run via sdl-window-pixel-size.sh.
 class SdlWindowPixelSize {
 	static function checkSize(window:Window, width:Int, height:Int) {
 		var size = window.getSizeInPixels();
@@ -9,9 +9,7 @@ class SdlWindowPixelSize {
 			throw 'Expected drawable size ${width}x${height}, got $size';
 	}
 
-	static function main() {
-		Sdl.init();
-		var window = new Window("SDL drawable size", 160, 100);
+	static function testResize(window:Window) {
 		checkSize(window, 160, 100);
 		Sdl.processEvents(_ -> false);
 
@@ -35,9 +33,39 @@ class SdlWindowPixelSize {
 
 		if( !resized || !pixelSizeChanged ) throw 'Missing resize event ($resized, $pixelSizeChanged)';
 		if( window.width != 240 || window.height != 140 ) throw "Incorrect logical size";
+		Sys.println("SDL drawable size and resize events passed");
+	}
+
+	static function testDistinctMetrics(window:Window) {
+		checkSize(window, 177, 131);
+		Sdl.processEvents(_ -> false);
+
+		// The interposer queues a scale change for this title without resizing.
+		window.title = "SDL display scale probe";
+		var windowId = window.id;
+		var scaleChanged = false;
+		Sdl.processEvents(event -> {
+			if( event.type == WindowState && event.windowId == windowId ) {
+				if( event.state == Resize ) throw "Unexpected logical resize";
+				if( event.state == DisplayScaleChanged ) scaleChanged = true;
+			}
+			return false;
+		});
+
+		if( !scaleChanged ) throw "Missing display-scale event";
+		if( window.width != 160 || window.height != 100 ) throw "Incorrect logical size";
+		Sys.println("Distinct drawable dimensions and independent display-scale event passed");
+	}
+
+	static function main() {
+		Sdl.init();
+		var window = new Window("SDL drawable size", 160, 100);
+		if( Sys.args()[0] == "--interposed" )
+			testDistinctMetrics(window);
+		else
+			testResize(window);
 		window.destroy();
 		if( window.getSizeInPixels() != null ) throw "Closed window returned a drawable size";
 		Sdl.quit();
-		Sys.println("SDL drawable size and resize events passed");
 	}
 }
