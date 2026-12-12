@@ -87,4 +87,8 @@ enum abstract WindowStateChange(Int) {
 	var Focus   = 10;
 	var Blur    = 11;
 	var Close   = 12;
+	/** Refresh the drawable dimensions with `Window.getSizeInPixels()`. */
+	var PixelSizeChanged = 13;
+	/** Refresh `Window.displayScale`. */
+	var DisplayScaleChanged = 14;
 }
