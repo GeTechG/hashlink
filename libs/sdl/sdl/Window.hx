@@ -215,6 +215,16 @@ class Window {
 		return h;
 	}
 
+	/**
+		The drawable client-area size in pixels. Call on the main thread.
+		Returns null when the window is closed or the size is unavailable.
+	**/
+	public function getSizeInPixels() : Null<{ width : Int, height : Int }> {
+		var w = 0, h = 0;
+		if( !hl.Api.isPrimLoaded(winGetSizeInPixels) || !winGetSizeInPixels(win, w, h) ) return null;
+		return { width : w, height : h };
+	}
+
 	function get_minWidth() {
 		var w = 0;
 		winGetMinSize(win, w, null);
@@ -443,6 +453,11 @@ class Window {
 	}
 
 	static function winGetSize( win : WinPtr, width : hl.Ref<Int>, height : hl.Ref<Int> ) {
+	}
+
+	@:hlNative("?sdl", "win_get_size_in_pixels")
+	static function winGetSizeInPixels( win : WinPtr, width : hl.Ref<Int>, height : hl.Ref<Int> ) : Bool {
+		return false;
 	}
 
 	static function winGetMinSize( win : WinPtr, width : hl.Ref<Int>, height : hl.Ref<Int> ) {

@@ -89,7 +89,9 @@ typedef enum {
 	Leave,
 	Focus,
 	Blur,
-	Close
+	Close,
+	PixelSizeChanged,
+	DisplayScaleChanged
 } ws_change;
 
 typedef struct {
@@ -244,6 +246,12 @@ HL_PRIM bool HL_NAME(event_loop)( event_data *event ) {
 				break;
 			case SDL_EVENT_WINDOW_RESIZED:
 				event->state = Resize;
+				break;
+			case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+				event->state = PixelSizeChanged;
+				break;
+			case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+				event->state = DisplayScaleChanged;
 				break;
 			case SDL_EVENT_WINDOW_MINIMIZED:
 				event->state = Minimize;
@@ -880,6 +888,10 @@ HL_PRIM void HL_NAME(win_get_size)(SDL_Window *win, int *width, int *height) {
 	SDL_GetWindowSize(win, width, height);
 }
 
+HL_PRIM bool HL_NAME(win_get_size_in_pixels)(SDL_Window *win, int *width, int *height) {
+	return win != NULL && SDL_GetWindowSizeInPixels(win, width, height);
+}
+
 HL_PRIM void HL_NAME(win_get_min_size)(SDL_Window *win, int *width, int *height) {
 	SDL_GetWindowMinimumSize(win, width, height);
 }
@@ -999,6 +1011,7 @@ DEFINE_PRIM(_VOID, win_set_max_size, TWIN _I32 _I32);
 DEFINE_PRIM(_VOID, win_set_maximized, TWIN _BOOL);
 DEFINE_PRIM(_BOOL, win_maximized, TWIN);
 DEFINE_PRIM(_VOID, win_get_size, TWIN _REF(_I32) _REF(_I32));
+DEFINE_PRIM(_BOOL, win_get_size_in_pixels, TWIN _REF(_I32) _REF(_I32));
 DEFINE_PRIM(_VOID, win_get_min_size, TWIN _REF(_I32) _REF(_I32));
 DEFINE_PRIM(_VOID, win_get_max_size, TWIN _REF(_I32) _REF(_I32));
 DEFINE_PRIM(_VOID, win_get_safe_area, TWIN _REF(_I32) _REF(_I32) _REF(_I32) _REF(_I32));
