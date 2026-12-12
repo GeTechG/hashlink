@@ -172,6 +172,11 @@ add_library(libhl
     ${std_srcs}
 )
 
+# The Linux x86_64 JIT stack walker follows native frame pointers.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    target_compile_options(libhl PRIVATE -fno-omit-frame-pointer)
+endif()
+
 target_include_directories(libhl
     PUBLIC src
 )
@@ -247,6 +252,9 @@ if (WITH_VM)
         src/debugger.c
         src/profile.c
     )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
+        target_compile_options(hl PRIVATE -fno-omit-frame-pointer)
+    endif()
     # flat package: hl may be copied to <prefix>/bin with libs in <prefix>/lib
     if(FLAT_INSTALL_TREE)
         set(HL_RPATH_LIBDIR lib)
