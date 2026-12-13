@@ -547,9 +547,12 @@ jobs:
 
     - name: Install binary (Windows)
       if: matrix.os == 'windows'
+      shell: pwsh
       run: |
-        unzip hashlink-*.zip
-        echo $(cygpath -w $(pwd)/hashlink-*/) >> $GITHUB_PATH
+        $archive = Get-Item -Path 'hashlink-*.zip'
+        Expand-Archive -LiteralPath $archive.FullName -DestinationPath .
+        $bin = Join-Path (Get-Location) $archive.BaseName
+        Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
 
     - name: Check binary
       run: hl --version
