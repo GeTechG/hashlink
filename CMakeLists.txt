@@ -785,7 +785,7 @@ if(BUILD_TESTING)
         )
         set_tests_properties(reload.hl
             PROPERTIES
-            PASS_REGULAR_EXPRESSION "refused=true value=181 roots=0.*before=181 reloaded=true value=182.*added=old3old4 reloaded=true added=new3new4.*many=false 0 added=new3new4.*\\[HotReload\\] 1 changes[\r\n]+string=true added=new5!true.*class=true added=new65true value=182.*some=true 3000 again=true 0[\r\n]+\\[HotReload\\] [0-9]+ changes[\r\n]+failing=init failed again=false added=new7new5!true"
+            PASS_REGULAR_EXPRESSION "refused=true value=181 roots=0.*before=181 reloaded=true value=182.*added=old3old4 reloaded=true added=new3new4.*many=false 0 added=new3new4.*\\[HotReload\\] 1 changes[\r\n]+string=true added=new5!true.*class=true added=new65true value=182.*some=true 3000 again=true 0[\r\n]+(\\[HotReload\\] Type [^\r\n]+ has changed[\r\n]+)*\\[HotReload\\] [0-9]+ changes[\r\n]+failing=init failed again=false added=new7new5!true"
         )
         add_test(NAME reload-strict.hl
             COMMAND hl --hot-reload ${RELOAD_STRICT_FIXTURES}
