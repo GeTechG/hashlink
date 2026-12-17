@@ -313,16 +313,20 @@ HL_API hl_thread_info *hl_get_thread() {
 #ifndef HL_THREADS
 #	define GC_MEMORY_BARRIER()
 #	define GC_RELEASE_BARRIER()
+#	define GC_ACQUIRE_BARRIER()
 #elif defined(HL_VCC)
 #	define GC_MEMORY_BARRIER()	MemoryBarrier()
 #	if defined(_M_ARM) || defined(_M_ARM64)
 #		define GC_RELEASE_BARRIER()	MemoryBarrier()
+#		define GC_ACQUIRE_BARRIER()	MemoryBarrier()
 #	else
 #		define GC_RELEASE_BARRIER()	_ReadWriteBarrier()
+#		define GC_ACQUIRE_BARRIER()	_ReadWriteBarrier()
 #	endif
 #else
 #	define GC_MEMORY_BARRIER()	__sync_synchronize()
 #	define GC_RELEASE_BARRIER()	__atomic_thread_fence(__ATOMIC_RELEASE)
+#	define GC_ACQUIRE_BARRIER()	__atomic_thread_fence(__ATOMIC_ACQUIRE)
 #endif
 
 // never inlined : its return address is the frame that saved the context
@@ -520,8 +524,10 @@ static void gc_stop_world( bool b ) {
 		GC_MEMORY_BARRIER();
 	} else {
 		// releasing global lock will release all threads
-		if( --gc_stop_depth == 0 )
+		if( --gc_stop_depth == 0 ) {
+			GC_RELEASE_BARRIER();
 			gc_threads.stopping_world = false;
+		}
 	}
 #	else
 	if( b ) gc_save_context(current_thread,&b,NULL,NULL);
@@ -1376,6 +1382,8 @@ HL_API void hl_blocking( bool b ) {
 			if( gc_threads.stopping_world ) {
 				gc_global_lock(true);
 				gc_global_lock(false);
+			} else {
+				GC_ACQUIRE_BARRIER();
 			}
 		}
 	}
@@ -1533,7 +1541,11 @@ retry_jit_alloc:
 
 HL_PRIM void hl_flush_executable_memory( void *code, int size ) {
 #if defined(__GNUC__) || defined(__clang__)
-	__builtin___clear_cache((char*)code, (char*)code + size);
+	if( size > 0 )
+		__builtin___clear_cache((char*)code, (char*)code + size);
+#elif defined(HL_WIN)
+	if( size > 0 )
+		FlushInstructionCache(GetCurrentProcess(), code, size);
 #endif
 #if defined(__APPLE__) && defined(__aarch64__)
 	pthread_jit_write_protect_np(true);
