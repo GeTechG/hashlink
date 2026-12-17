@@ -758,11 +758,11 @@ static void emit_binop_int( code_ctx *ctx, hl_op op, ereg out_e, ereg a_e, ereg 
 		int64_t v = (int64_t)REG_VALUE(b_e);
 		if( (op == OAdd || op == OSub) && v >= 0 && v <= 0xFFF ) {
 			encode_add_sub_imm(ctx, sf, op == OSub ? 1 : 0, 0, 0, (int)v, a, out);
-			goto store_out;
+			goto mask_out;
 		}
 		if( (op == OAdd || op == OSub) && v < 0 && -v <= 0xFFF ) {
 			encode_add_sub_imm(ctx, sf, op == OSub ? 0 : 1, 0, 0, (int)-v, a, out);
-			goto store_out;
+			goto mask_out;
 		}
 	}
 
@@ -788,13 +788,13 @@ static void emit_binop_int( code_ctx *ctx, hl_op op, ereg out_e, ereg a_e, ereg 
 		jit_error("aarch64 emit_binop_int: unsupported op");
 	}
 
+mask_out:
 	if( mode == M_UI8 ) {
 		encode_logical_imm(ctx, 0, 0x00, 0, 0, 7, out, out);   // AND Wd, Wd, #0xFF
 	} else if( mode == M_UI16 ) {
 		encode_logical_imm(ctx, 0, 0x00, 0, 0, 15, out, out);  // AND Wd, Wd, #0xFFFF
 	}
 
-store_out:
 	if( REG_KIND(out_e) != R_REG ) {
 		emit_mov(ctx, out_e, R(ARM_TMP1), mode);
 	}
@@ -986,7 +986,7 @@ static void emit_conv( code_ctx *ctx, einstr *e, ereg out_e, bool unsign ) {
 			break;
 		case M_I32:
 			if( out_mode == M_PTR ) {
-				if( unsign ) emit_mov_gpr(ctx, dst_gpr, a_gpr, 0); // MOV Wd, Wn zero-extends
+				if( unsign ) encode_logical_reg(ctx, 0, 0x01, 0, 0, a_gpr, 0, XZR, dst_gpr); // MOV Wd, Wn zero-extends even when dst == src
 				else emit_sxt_to_ptr(ctx, M_I32, a_gpr, dst_gpr);
 			} else {
 				emit_mov_gpr(ctx, dst_gpr, a_gpr, sf_for(out_mode));
@@ -996,7 +996,7 @@ static void emit_conv( code_ctx *ctx, einstr *e, ereg out_e, bool unsign ) {
 			break;
 		case M_PTR:
 			if( out_mode == M_I32 ) {
-				emit_mov_gpr(ctx, dst_gpr, a_gpr, 0);  // truncate
+				encode_logical_reg(ctx, 0, 0x01, 0, 0, a_gpr, 0, XZR, dst_gpr); // truncate even when dst == src
 			} else if( out_mode == M_UI8 || out_mode == M_UI16 ) {
 				emit_uxt_to_w(ctx, out_mode, a_gpr, dst_gpr);
 			} else {
@@ -1153,10 +1153,10 @@ static void emit_lea( code_ctx *ctx, einstr *e, ereg out_e ) {
 		if( mult != 1 && mult != 2 && mult != 4 && mult != 8 )
 			jit_error("aarch64 LEA: unsupported scale");
 		int shift = (mult == 1) ? 0 : (mult == 2) ? 1 : (mult == 4) ? 2 : 3;
-		// the index is 32-bit: only its low 32 bits may feed the address
+		// the index is a signed 32-bit int: sign-extend its low 32 bits
 		Arm64Reg b = materialize_gpr_ex(ctx, e->b, M_I32, ARM_TMP2, a);
-		// out = a + UXTW(b) << shift
-		encode_add_sub_ext(ctx, /*sf=*/1, /*op=*/0, /*S=*/0, b, /*option=UXTW*/2, shift, a, out);
+		// out = a + SXTW(b) << shift
+		encode_add_sub_ext(ctx, /*sf=*/1, /*op=*/0, /*S=*/0, b, EXTEND_SXTW, shift, a, out);
 		if( offs != 0 ) emit_lea_imm(ctx, out, out, offs);
 	}
 
