@@ -206,7 +206,7 @@ HDLL_LDFLAGS += -install_name @rpath/$@
 else
 
 # Linux
-ifneq ($(ARCH),aarch64)
+ifeq (,$(filter aarch64 arm64,$(ARCH)))
 CFLAGS += -m$(MARCH)
 endif
 CFLAGS += -fPIC -pthread -fno-omit-frame-pointer
