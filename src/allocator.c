@@ -334,8 +334,10 @@ static void *gc_alloc_var( int part, int size, int kind, void *owner, gc_pheader
 	unsigned char *ptr;
 	fl_cursor nblocks = (fl_cursor)(size >> GC_SBITS[part]);
 	int bid = -1;
+	bool skipped_owned = false;
 	while( ph ) {
 		if( ph->owner && ph->owner != owner && ph->owner_gen == gc_slice_gen ) {
+			skipped_owned = true;
 			ph = ph->next_page;
 			continue;
 		}
@@ -353,7 +355,8 @@ static void *gc_alloc_var( int part, int size, int kind, void *owner, gc_pheader
 #				ifdef GC_DEBUG
 				if( c->count < 0 ) hl_fatal("assert");
 #				endif
-				if( c->count == 0 ) fl->current++;
+				while( fl->current < fl->count && GET_FL(fl,fl->current)->count == 0 )
+					fl->current++;
 				goto alloc_var;
 			}
 		}
@@ -368,6 +371,7 @@ static void *gc_alloc_var( int part, int size, int kind, void *owner, gc_pheader
 		bid = p->first_block;
 		p->free.data->pos += nblocks;
 		p->free.data->count -= nblocks;
+		skipped_owned = false;
 	}
 alloc_var:
 	ptr = ph->base + bid * p->block_size;
@@ -400,7 +404,8 @@ alloc_var:
 		ph->owner_gen = gc_slice_gen;
 		*page = ph;
 	}
-	gc_free_pages[pid] = ph;
+	if( !skipped_owned )
+		gc_free_pages[pid] = ph;
 	return ptr;
 }
 
@@ -417,7 +422,8 @@ static void *gc_alloc_var_owned( gc_pheader *ph, int part, int size ) {
 			int bid = c->pos;
 			c->pos += nblocks;
 			c->count -= nblocks;
-			if( c->count == 0 ) fl->current++;
+			while( fl->current < fl->count && GET_FL(fl,fl->current)->count == 0 )
+				fl->current++;
 			if( ph->bmp )
 				ph->bmp[bid>>3] |= 1<<(bid&7);
 			if( nblocks > 1 ) MZERO(p->sizes + bid, nblocks);
