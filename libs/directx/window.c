@@ -75,6 +75,7 @@ typedef struct {
 	bool is_over;
 	bool is_focused;
 	bool fullscreen;
+	bool no_activate;
 	RECT fullscreen_rect;
 	WCHAR fullscreen_device[CCHDEVICENAME];
 } dx_events;
@@ -239,6 +240,9 @@ static dx_event *addEvent( HWND wnd, EventType type ) {
 #define addState(wstate) { e = addEvent(wnd,WindowState); e->state = wstate; }
 
 static bool shift_downs[] = { false, false };
+// VK reported on key down, indexed by scancode | extended<<8
+// Windows can report a different VK on key up (numpad with shift / numlock)
+static unsigned char key_vk[512];
 
 static LRESULT CALLBACK WndProc( HWND wnd, UINT umsg, WPARAM wparam, LPARAM lparam ) {
 	dx_event *e = NULL;
@@ -356,11 +360,23 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT umsg, WPARAM wparam, LPARAM lpar
 				//printf("CANCEL\n");
 			}
 		}
-		bool repeat = (umsg == WM_KEYDOWN || umsg == WM_SYSKEYDOWN) && (lparam & 0x40000000) != 0;
+		bool up = umsg == WM_KEYUP || umsg == WM_SYSKEYUP;
+		bool repeat = !up && (lparam & 0x40000000) != 0;
+		int sc = (lparam >> 16) & 0x1FF;
+		int vk = (int)wparam;
+		// skip injected input (no scancode), IME (229 on down, real VK on up) and VK_PACKET (scancode is a character)
+		if( (sc & 0xFF) && vk != VK_PROCESSKEY && vk != VK_PACKET ) {
+			if( key_vk[sc] && key_vk[sc] != vk ) {
+				vk = key_vk[sc];
+				// bit 30 is per VK: clear when the VK changed while held
+				repeat = !up;
+			}
+			key_vk[sc] = up ? 0 : (unsigned char)vk;
+		}
 		// see
-		e = addEvent(wnd,(umsg == WM_KEYUP || umsg == WM_SYSKEYUP) ? KeyUp : KeyDown);
-		e->keyCode = (int)wparam;
-		e->scanCode = (lparam >> 16) & 0xFF;
+		e = addEvent(wnd,up ? KeyUp : KeyDown);
+		e->keyCode = vk;
+		e->scanCode = sc & 0xFF;
 		e->keyRepeat = repeat;
 		// L/R location
 		if( e->keyCode == VK_SHIFT ) {
@@ -457,6 +473,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT umsg, WPARAM wparam, LPARAM lpar
 	case WM_KILLFOCUS:
 		shift_downs[0] = false;
 		shift_downs[1] = false;
+		memset(key_vk,0,sizeof(key_vk));
 		if ( capture_mouse || relative_mouse ) ClipCursor(NULL);
 		get_events(wnd)->is_focused = false;
 		addState(Blur);
@@ -651,13 +668,17 @@ HL_PRIM dx_window *HL_NAME(win_create_ex)( int x, int y, int width, int height, 
 	memset(event_buffer,0, sizeof(dx_events));
 	event_buffer->normal_style = style;
 	event_buffer->opacity = 1.0;
+	event_buffer->no_activate = (windowFlags & NoActivate) != 0;
 	dx_window *win = CreateWindowEx(WS_EX_APPWINDOW, USTR("HL_WIN"), USTR(""), style, x, y, r.right - r.left, r.bottom - r.top, NULL, NULL, hinst, event_buffer);
 	SetTimer(win,0,10,NULL);
-	if( !(windowFlags & Hidden) ) {
-		ShowWindow(win, (windowFlags & NoActivate) ? SW_SHOWNOACTIVATE : SW_SHOW);
-	}
-	if( windowFlags & NoActivate )
+	if( windowFlags & NoActivate ) {
+		HWND fg = GetForegroundWindow();
+		if( !(windowFlags & Hidden) )
+			SetWindowPos(win, fg ? fg : HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
 		return win;
+	}
+	if( !(windowFlags & Hidden) )
+		ShowWindow(win, SW_SHOW);
 	SetForegroundWindow(win);
 	SetFocus(win);
 	return win;
@@ -678,7 +699,7 @@ HL_PRIM void HL_NAME(win_set_size)(dx_window *win, int width, int height) {
 	r.right = width;
 	r.bottom = height;
 	AdjustWindowRectEx(&r,GetWindowLong(win,GWL_STYLE),GetMenu(win) != NULL,GetWindowLong(win,GWL_EXSTYLE));
-	SetWindowPos(win,NULL,0,0,r.right - r.left,r.bottom - r.top,SWP_NOMOVE|SWP_NOOWNERZORDER|SWP_NOACTIVATE);
+	SetWindowPos(win,NULL,0,0,r.right - r.left,r.bottom - r.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
 }
 
 HL_PRIM void HL_NAME(win_get_size)(dx_window *win, int *width, int *height) {
@@ -767,32 +788,25 @@ HL_PRIM void HL_NAME(win_set_position)(dx_window *win, int x, int y) {
 
 // initially written with the intent to center on closest monitor; however, SDL centers to primary, so both options are provided
 HL_PRIM void HL_NAME(win_center)(dx_window *win, bool centerPrimary) {
-	int scnX = 0;
-	int scnY = 0;
-	int scnWidth = -1;
-	int scnHeight = -1;
-	if( centerPrimary ) {
-		scnWidth = GetSystemMetrics(SM_CXSCREEN);
-		scnHeight = GetSystemMetrics(SM_CYSCREEN);
-	} else {
-		HMONITOR m = MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST);
-		if( m != NULL ) {
-			MONITORINFO info;
-			info.cbSize = sizeof(MONITORINFO);
-			GetMonitorInfo(m, &info);
-			RECT screen = info.rcMonitor; // "rcMonitor" to match SM_CXSCREEN/SM_CYSCREEN measurements
-			scnX = screen.left;
-			scnY = screen.top;
-			scnWidth = (screen.right - scnX);
-			scnHeight = (screen.bottom - scnY);
-		}
-	}
-	if( scnWidth >= 0 && scnHeight >= 0 ) {
-		int winWidth = 0;
-		int winHeight = 0;
-		HL_NAME(win_get_size)(win, &winWidth, &winHeight);
-		HL_NAME(win_set_position)(win, scnX + ((scnWidth - winWidth) / 2), scnY + ((scnHeight - winHeight) / 2));
-	}
+	// borderless and fullscreen windows already cover their monitor
+	if( get_events(win)->fullscreen )
+		return;
+	POINT origin = { 0, 0 };
+	HMONITOR m = centerPrimary ? MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY) : MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST);
+	MONITORINFO info;
+	info.cbSize = sizeof(MONITORINFO);
+	if( m == NULL || !GetMonitorInfo(m, &info) )
+		return;
+	// center the whole window (title bar and borders included) in the work area (excluding the taskbar)
+	RECT work = info.rcWork;
+	RECT r;
+	GetWindowRect(win, &r);
+	int x = work.left + ((work.right - work.left) - (r.right - r.left)) / 2;
+	int y = work.top + ((work.bottom - work.top) - (r.bottom - r.top)) / 2;
+	// keep the title bar and its buttons reachable when the window is larger than the work area
+	if( x < work.left ) x = work.left;
+	if( y < work.top ) y = work.top;
+	HL_NAME(win_set_position)(win, x, y);
 }
 
 HL_PRIM void HL_NAME(win_resize)(dx_window *win, int mode) {
@@ -852,7 +866,7 @@ HL_PRIM void HL_NAME(win_set_fullscreen_on)(dx_window *win, bool fs, vbyte *moni
 		SetRectEmpty(&buf->fullscreen_rect);
 		buf->fullscreen_device[0] = 0;
 		SetWindowLong(win,GWL_STYLE,buf->normal_style);
-		SetWindowPos(win,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOOWNERZORDER|SWP_FRAMECHANGED|SWP_SHOWWINDOW|SWP_NOACTIVATE);
+		SetWindowPos(win,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED|SWP_SHOWWINDOW|SWP_NOACTIVATE);
 	}
 }
 
@@ -1023,11 +1037,18 @@ BOOL CALLBACK on_get_monitors(HMONITOR monitor, HDC hdc, LPRECT rect, LPARAM par
 }
 
 HL_PRIM void HL_NAME(win_set_zoomed)(HWND wnd, bool zoomed) {
-	if (zoomed) {
-		ShowWindow(wnd, SW_MAXIMIZE);
-	}
-	else {
-		ShowWindow(wnd, SW_RESTORE);
+	HWND fg = GetForegroundWindow();
+	dx_events *buf = get_events(wnd);
+	bool inactive = buf && buf->no_activate && fg && fg != wnd;
+	LONG exStyle = GetWindowLong(wnd, GWL_EXSTYLE);
+	if( inactive )
+		SetWindowLong(wnd, GWL_EXSTYLE, exStyle | WS_EX_NOACTIVATE);
+	ShowWindow(wnd, zoomed ? SW_MAXIMIZE : SW_RESTORE);
+	if( inactive ) {
+		SetWindowLong(wnd, GWL_EXSTYLE, exStyle);
+		if( GetForegroundWindow() == wnd )
+			SetForegroundWindow(fg);
+		SetWindowPos(wnd, fg, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
 	}
 }
 

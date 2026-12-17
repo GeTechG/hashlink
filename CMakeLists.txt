@@ -19,9 +19,9 @@ include(GNUInstallDirs)
 include(FindPkgConfig)
 include(CTest)
 
-set(WITH_VM_DEFAULT ON)
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm|aarch64" AND (NOT CMAKE_OSX_ARCHITECTURES MATCHES "x86_64"))
-    set(WITH_VM_DEFAULT OFF)
+set(WITH_VM_DEFAULT OFF)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64|ARM64)$" OR CMAKE_OSX_ARCHITECTURES MATCHES "x86_64|arm64")
+    set(WITH_VM_DEFAULT ON)
 endif()
 
 option(WITH_VM "Whether to build the Hashlink virtual machine" ${WITH_VM_DEFAULT})
@@ -172,11 +172,6 @@ add_library(libhl
     ${std_srcs}
 )
 
-# The Linux x86_64 JIT stack walker follows native frame pointers.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
-    target_compile_options(libhl PRIVATE -fno-omit-frame-pointer)
-endif()
-
 target_include_directories(libhl
     PUBLIC src
 )
@@ -226,6 +221,11 @@ if(APPLE)
     target_include_directories(libhl PRIVATE include)
 endif()
 
+if(UNIX AND NOT APPLE)
+    # needed for correct JIT stack traces; PUBLIC so hl and hdlls get it too
+    target_compile_options(libhl PUBLIC -fno-omit-frame-pointer)
+endif()
+
 if(WIN32)
     target_link_libraries(libhl ws2_32 user32 winmm)
 else()
@@ -239,12 +239,17 @@ else()
 endif()
 
 if (WITH_VM)
+    if((CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64" AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "x86_64") OR CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+        set(HL_JIT_BACKEND src/jit_aarch64.c src/jit_aarch64_emit.c)
+    else()
+        set(HL_JIT_BACKEND src/jit_x86_64.c)
+    endif()
     add_executable(hl
         src/code.c
         src/jit.c
         src/jit_emit.c
         src/jit_regs.c
-        src/jit_x86_64.c
+        ${HL_JIT_BACKEND}
         src/jit_dump.c
         src/main.c
         src/module.c
@@ -252,9 +257,6 @@ if (WITH_VM)
         src/debugger.c
         src/profile.c
     )
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
-        target_compile_options(hl PRIVATE -fno-omit-frame-pointer)
-    endif()
     # flat package: hl may be copied to <prefix>/bin with libs in <prefix>/lib
     if(FLAT_INSTALL_TREE)
         set(HL_RPATH_LIBDIR lib)
