@@ -1,7 +1,7 @@
 # openspec-checks Specification
 
 ## Purpose
-Which OpenSpec version this repository works with, and what CI checks in its specs, changes and skills with that version before a commit lands.
+Which OpenSpec version this repository works with, and what CI checks in its specs, changes and skills directories with that version before a commit lands.
 
 ## Requirements
 
@@ -41,12 +41,12 @@ The `openspec` CI job SHALL fail when a change directory under `openspec/changes
 - **WHEN** a change directory is created without `openspec new change`, so it lacks `.openspec.yaml`
 - **THEN** the job fails and names the change
 
-### Requirement: Skills match the pinned version
-The `openspec` CI job SHALL fail when an `openspec-*` skill under `.claude/skills/` or `.agents/skills/` names a `generatedBy` other than the version in `openspec/cli.pin`, or when there is no such skill.
+### Requirement: OpenSpec skills are not committed
+The `openspec` CI job SHALL fail when `.claude/skills/` or `.agents/skills/` contains any `openspec`, `openspec-*`, or `.openspec-target` entry.
 
-#### Scenario: Pin raised without regenerating
-- **WHEN** `openspec/cli.pin` names a new version and the skills still say `generatedBy: "<old version>"`
-- **THEN** the job fails and names each stale skill
+#### Scenario: Project-local OpenSpec skill committed
+- **WHEN** `.claude/skills/` or `.agents/skills/` holds `openspec`, `openspec-*`, or `.openspec-target`
+- **THEN** the job fails and names each committed entry
 
 ### Requirement: Archived changes leave no open agent task
 The `openspec` CI job SHALL fail when an archived change's `tasks.md` has an unticked task (`- [ ]`) that is not marked `[human]` right after its task number.
