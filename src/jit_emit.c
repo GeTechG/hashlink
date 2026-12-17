@@ -1562,6 +1562,12 @@ static void emit_jump_dyn( emit_ctx *ctx, hl_op op, hl_type *at, ereg a, hl_type
 	register_block_jump(ctx, offset, true);
 }
 
+static bool is_basetype_global( hl_code *code, int gindex ) {
+	hl_type *gt = code->globals[gindex];
+	while( gt->kind == HOBJ && gt->obj->super ) gt = gt->obj->super;
+	return gt->kind == HOBJ && gt->obj->nfields && gt->obj->fields[0].t->kind == HTYPE;
+}
+
 static void emit_opcode( emit_ctx *ctx, hl_opcode *o ) {
 	vreg *dst = R(o->p1);
 	vreg *ra = R(o->p2);
@@ -2321,17 +2327,23 @@ static void emit_opcode( emit_ctx *ctx, hl_opcode *o ) {
 			int offs = 0;
 			if( cat->op == OCatch || (next->op == OGetGlobal && next2 < f->ops + f->nops && next2->op == OCall2 && next2->p3 == next->p1 && dst->id == (int)(int_val)next2->extra) ) {
 				int gindex = cat->op == OCatch ? cat->p1 : next->p2;
-				hl_type *gt = m->code->globals[gindex];
-				while( gt->kind == HOBJ && gt->obj->super ) gt = gt->obj->super;
-				if( gt->kind == HOBJ && gt->obj->nfields && gt->obj->fields[0].t->kind == HTYPE ) {
+				if( is_basetype_global(m->code, gindex) ) {
 					addr = m->globals_data;
 					offs = m->globals_indexes[gindex];
 				}
 			}
 			void **tchecks = NULL;
 			int count = 0;
-			if( cat->op == OCatch && addr )
-				while( cat + count + 1 < f->ops + f->nops && cat[count + 1].op == OCatch ) count++;
+			if( cat->op == OCatch && addr ) {
+				while( cat + count + 1 < f->ops + f->nops && cat[count + 1].op == OCatch ) {
+					if( !is_basetype_global(m->code, cat[count + 1].p1) ) {
+						addr = NULL;
+						count = 0;
+						break;
+					}
+					count++;
+				}
+			}
 			if( count ) {
 				tchecks = hl_malloc(&m->ctx.alloc,sizeof(void*)*(count + 1));
 				for(int i=0;i<count;i++)
