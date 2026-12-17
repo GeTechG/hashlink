@@ -1688,6 +1688,7 @@ void hl_legacy_code_hash_remap_globals( hl_code_hash *hnew, hl_code_hash *hold )
 				op->p2 = remap[op->p2];
 				break;
 			case OSetGlobal:
+			case OCatch:
 				op->p1 = remap[op->p1];
 				break;
 			default:
