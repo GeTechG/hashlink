@@ -106,6 +106,32 @@ class Sdl {
 	public static function delay(time:Int) {
 	}
 
+	/**
+		Wait on the main thread (the thread that initialized the video subsystem)
+		for an SDL event to become available, or until `timeoutMs` milliseconds
+		have elapsed.
+
+		Returns `true` if an SDL event is available in the queue (including SDL
+		events that `processEvents` filters out) and leaves all queued events
+		untouched in FIFO order. Follow up with `processEvents` to drain and
+		dispatch queued events under its normal rules (delivering handled events
+		once in order, or returning `false` after an accepted `Quit` and any
+		trailing `AppTerminating`). Returns `false` if the timeout elapses
+		without an event.
+
+		Because `SDL_WaitEventTimeout` pumps platform events, return timing for
+		any `timeoutMs` (including `<= 0`) depends on a non-blocking platform
+		event pump (on Android, set `SDL_ANDROID_BLOCK_ON_PAUSE` to `"0"` before
+		`init()` if background calls must not pause until resume). Values of
+		`timeoutMs <= 0` skip waiting for new events after pumping. Positive
+		values bound the wait to at most `timeoutMs` milliseconds, subject to OS
+		scheduling. Frame pacing policy stays with the caller.
+	**/
+	@:dce @:hlNative("?sdl", "wait_event_timeout")
+	public static function waitEventTimeout( timeoutMs : Int ) : Bool {
+		return false;
+	}
+
 	public static function getScreenWidth(?win : sdl.Window) : Int {
 		return
 			if(win == null)

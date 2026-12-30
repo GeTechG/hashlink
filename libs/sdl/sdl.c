@@ -498,6 +498,19 @@ HL_PRIM void HL_NAME(delay)( int time ) {
 	hl_blocking(false);
 }
 
+HL_PRIM bool HL_NAME(wait_event_timeout)( int timeout_ms ) {
+	if( timeout_ms < 0 )
+		timeout_ms = 0;
+	hl_blocking(true);
+	// SDL3 may leave SDL_EVENT_POLL_SENTINEL ahead of queued events across timed waits;
+	// flush it around waiting so the next SDL_PollEvent/processEvents delivers immediately.
+	SDL_FlushEvent(SDL_EVENT_POLL_SENTINEL);
+	bool has_event = SDL_WaitEventTimeout(NULL, timeout_ms);
+	SDL_FlushEvent(SDL_EVENT_POLL_SENTINEL);
+	hl_blocking(false);
+	return has_event;
+}
+
 // SDL2 compat: Assume display 0.
 HL_PRIM int HL_NAME(get_screen_width)() {
 	int count;
@@ -650,6 +663,7 @@ DEFINE_PRIM(_BOOL, init_once, _NO_ARG);
 DEFINE_PRIM(_VOID, gl_options, _I32 _I32 _I32 _I32 _I32 _I32);
 DEFINE_PRIM(_BOOL, event_loop, _DYN );
 DEFINE_PRIM(_I32, event_poll, _STRUCT );
+DEFINE_PRIM(_BOOL, wait_event_timeout, _I32);
 DEFINE_PRIM(_VOID, quit, _NO_ARG);
 DEFINE_PRIM(_VOID, delay, _I32);
 DEFINE_PRIM(_I32, get_screen_width, _NO_ARG);
@@ -1461,11 +1475,17 @@ static dialog_data* CreateFileDialogData( vclosure *callback, varray *filters ) 
 }
 
 static void FileDialogCallback(void *userdata, const char* const *filelist, int filter) {
-	// these callbacks may come via threads on some platforms
-	bool on_unregistered_thread = !hl_get_thread();
+	// these callbacks may come via threads on some platforms, or on the main thread
+	// while inside a blocking SDL call such as SDL_WaitEventTimeout
+	hl_thread_info *t = hl_get_thread();
+	bool on_unregistered_thread = !t;
+	int blocking = 0;
 	if( on_unregistered_thread ) {
 		vdynamic *ctx;
 		hl_register_thread(&ctx);
+	} else {
+		blocking = t->gc_blocking;
+		for(int i = 0; i < blocking; i++) hl_blocking(false);
 	}
 
 	dialog_data *data = (dialog_data*)userdata;
@@ -1504,6 +1524,8 @@ static void FileDialogCallback(void *userdata, const char* const *filelist, int 
 
 	if( on_unregistered_thread )
 		hl_unregister_thread();
+	else
+		for(int i = 0; i < blocking; i++) hl_blocking(true);
 }
 
 HL_PRIM void HL_NAME(show_open_file_dialog)( vclosure *callback, SDL_Window *window, varray *filters, vstring *default_location, bool allow_many ) {
